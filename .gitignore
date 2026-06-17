@@ -2,6 +2,9 @@
 secrets/*.env
 .env
 
+# TLS private keys (certs are OK to commit)
+caddy/certs/*.key
+
 # Data directories
 backups/
 caddy/data/
