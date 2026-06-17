@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# redeploy.sh — Rebuild and redeploy a single backend service
+# redeploy.sh — Pull and redeploy a single backend service from GHCR
 # Usage: ./scripts/redeploy.sh <service-name> [options]
 #
 # Options:
-#   --no-tests      Skip running tests before building
-#   --dry-run       Build image but don't restart the service
+#   --dry-run       Pull image but don't restart the service
 #
 # Examples:
 #   ./scripts/redeploy.sh pokebinder
-#   ./scripts/redeploy.sh ahoyapp --no-tests
+#   ./scripts/redeploy.sh ahoyapp
 #   ./scripts/redeploy.sh poke-battles-api
 
 set -euo pipefail
@@ -26,18 +25,16 @@ warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 
 SERVICE="${1:-}"
-NO_TESTS=false
 DRY_RUN=false
 
 for arg in "$@"; do
     case "${arg}" in
-        --no-tests) NO_TESTS=true ;;
         --dry-run) DRY_RUN=true ;;
     esac
 done
 
 if [ -z "${SERVICE}" ]; then
-    echo "Usage: $0 <service-name> [--no-tests] [--dry-run]"
+    echo "Usage: $0 <service-name> [--dry-run]"
     echo ""
     echo "Available services:"
     grep -E '^  [a-z]' "${COMPOSE_DIR}/docker-compose.yml" | sed 's/://g' | awk '{print "  " $1}'
@@ -57,37 +54,9 @@ info "=== Redeploying: ${SERVICE} ==="
 info "Running pre-deploy backup..."
 bash "${SCRIPT_DIR}/backup.sh" || warn "Backup failed, continuing anyway"
 
-# Build steps depend on the service
-case "${SERVICE}" in
-    pokebinder)
-        REPO_DIR="/home/ubuntu/pokedex/backend"
-        if [ "${NO_TESTS}" = false ]; then
-            info "Running PokeBinder tests..."
-            (cd "${REPO_DIR}" && ./gradlew test) || error "Tests failed"
-        fi
-        info "Building PokeBinder JAR..."
-        (cd "${REPO_DIR}" && ./gradlew clean shadowJar) || error "Build failed"
-        ;;
-    ahoyapp)
-        REPO_DIR="/home/ubuntu/AhoyApp/backend"
-        if [ "${NO_TESTS}" = false ]; then
-            info "Running AhoyApp tests..."
-            (cd "${REPO_DIR}" && ./gradlew test) || error "Tests failed"
-        fi
-        info "Building AhoyApp JAR..."
-        (cd "${REPO_DIR}" && ./gradlew shadowJar) || error "Build failed"
-        ;;
-    poke-battles-api|poke-battles-showdown)
-        info "Docker build will handle source compilation..."
-        ;;
-    *)
-        warn "Unknown service type for pre-build: ${SERVICE}"
-        ;;
-esac
-
-# Build Docker image
-info "Building Docker image for ${SERVICE}..."
-docker compose build "${SERVICE}" || error "Docker build failed"
+# Pull latest image from GHCR
+info "Pulling latest image for ${SERVICE}..."
+docker compose pull "${SERVICE}" || error "Failed to pull image"
 
 if [ "${DRY_RUN}" = true ]; then
     info "Dry run — not restarting service"
@@ -100,13 +69,6 @@ docker compose up -d "${SERVICE}" || error "Failed to start ${SERVICE}"
 
 # Health check
 info "Waiting for ${SERVICE} to become healthy..."
-HEALTH_URL=""
-case "${SERVICE}" in
-    pokebinder)       HEALTH_URL="http://localhost:8081/health" ;;  # won't work inside Docker, need container check
-    ahoyapp)          HEALTH_URL="http://localhost:8080/health" ;;
-    poke-battles-api) HEALTH_URL="http://localhost:8000/health" ;;
-esac
-
 retries=0
 until docker compose ps "${SERVICE}" 2>/dev/null | grep -q "healthy"; do
     retries=$((retries + 1))
