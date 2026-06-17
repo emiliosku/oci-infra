@@ -167,3 +167,47 @@ Only these ports should be open externally:
 - **80** — HTTP (redirects to HTTPS via Caddy)
 
 Backend ports (8080, 8081, 8000) are internal to Docker networks only.
+
+## Migration Notes (2026-06-17)
+
+### What Changed in Each Repo
+
+**`emiliosku/oci-infra`** (new repo):
+- `docker-compose.yml` — 6 services (caddy, postgres, pokebinder, ahoyapp, poke-battles-api, poke-battles-showdown)
+- `caddy/Caddyfile` — routes for all 3 backends
+- `postgres/init-dbs.sh` — creates 3 PG users + databases on first init
+- `secrets/*.env` — per-backend environment configs
+- `.env` — PostgreSQL passwords
+- `caddy/certs/` — TLS cert + key copied from `/etc/caddy/`
+- `scripts/` — backup, restore-drill, deploy-stack, redeploy, register-backend
+
+**`emiliosku/pokedex`** (backend/Dockerfile):
+- Replaced old multi-stage Gradle build with a simple JRE runtime image
+- Expects pre-built JAR from `./gradlew :backend:shadowJar` on host
+- Eclipse Temurin 21 JRE on Alpine, curl for healthchecks, non-root user
+
+**`emiliosku/AhoyApp`** (backend/Dockerfile + backend/build.gradle.kts):
+- New Dockerfile: JRE runtime image similar to PokeBinder's approach
+- Added `flyway-database-postgresql:10.20.0` dependency (required for Flyway 10.x with PostgreSQL)
+
+### H2 -> PostgreSQL Migration (AhoyApp)
+
+AhoyApp's H2 is already running in `MODE=PostgreSQL` compatibility mode, so the switch is straightforward:
+1. Set `USE_H2=false` in `secrets/ahoyapp.env`
+2. Set `DATABASE_URL=jdbc:postgresql://postgres:5432/ahoyapp`
+3. Flyway will run migrations automatically on first start against PostgreSQL
+4. H2 data (52KB) can start fresh or be exported/imported
+
+### Environment Variable Mapping
+
+| Old (systemd) | New (Docker) | Notes |
+|---|---|---|
+| `/etc/pokebinder/environment` | `secrets/pokebinder.env` | Same KB_* vars, DB URL changed from `localhost` to `postgres` |
+| `/etc/ahoyapp/environment` | `secrets/ahoyapp.env` | Added `USE_H2=false`, `DATABASE_URL` pointing to PostgreSQL |
+| Native Caddy `/etc/caddy/Caddyfile` | `caddy/Caddyfile` | Same routes, now referencing container hostnames instead of `localhost` |
+
+### Known Gotchas
+
+- The poke-battles frontend is a skeleton (no JS/TS source). The `poke-battles-web` container was intentionally dropped. When a frontend is built, add static file serving to Caddy.
+- Ports 8080, 8081, and 11434 (Ollama) should be closed from iptables after Docker migration. Only 22, 80, 443 need to be open.
+- The TLS private key was mode 644; tightened to 640 for defense-in-depth.
