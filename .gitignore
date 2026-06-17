@@ -1,0 +1,12 @@
+# Secrets — never commit actual .env files
+secrets/*.env
+.env
+
+# Data directories
+backups/
+caddy/data/
+caddy/config/
+
+# OS files
+.DS_Store
+*.swp

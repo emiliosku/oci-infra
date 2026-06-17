@@ -1,0 +1,135 @@
+# OCI Infrastructure — Docker Compose stack
+# 3 backends + showdown + shared PostgreSQL + Caddy reverse proxy
+#
+# Usage:
+#   docker compose up -d              # start everything
+#   docker compose up -d pokebinder   # start one service
+#   docker compose logs -f pokebinder  # follow logs
+#   ./scripts/redeploy.sh pokebinder  # rebuild + redeploy one backend
+
+name: oci-infra
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/certs:/etc/caddy/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - proxy
+    depends_on:
+      - pokebinder
+      - ahoyapp
+      - poke-battles-api
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init-dbs.sh:/docker-entrypoint-initdb.d/init-dbs.sh:ro
+      - ./backups:/backups
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pokebinder:
+    build:
+      context: /home/ubuntu/pokedex/backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: secrets/pokebinder.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - proxy
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  ahoyapp:
+    build:
+      context: /home/ubuntu/AhoyApp/backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: secrets/ahoyapp.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - proxy
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  poke-battles-api:
+    build:
+      context: /home/ubuntu/poke-battles
+      dockerfile: packages/api/Dockerfile
+    restart: unless-stopped
+    env_file: secrets/poke-battles.env
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://poke_battles:${POKE_BATTLES_DB_PASSWORD}@postgres:5432/poke_battles
+      - SHOWDOWN_SERVER_DIR=/opt/showdown
+    depends_on:
+      postgres:
+        condition: service_healthy
+      poke-battles-showdown:
+        condition: service_started
+    volumes:
+      - showdown-data:/opt/showdown
+    networks:
+      - proxy
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  poke-battles-showdown:
+    build:
+      context: /home/ubuntu/poke-battles
+      dockerfile: showdown/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - showdown-data:/opt/showdown
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+  showdown-data:
+
+networks:
+  proxy:
+  backend:
