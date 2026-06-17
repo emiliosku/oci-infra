@@ -99,8 +99,7 @@ export_ahoyapp_h2() {
     java -cp /opt/ahoyapp/backend.jar org.h2.tools.Script \
         -url "jdbc:h2:file:/opt/ahoyapp/data/ahoyapp;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE" \
         -user sa \
-        -script "${dump_file}" \
-        -options DROP,INSERT
+        -script "${dump_file}"
 
     info "AhoyApp H2 dump: ${dump_file} ($(du -h "${dump_file}" | cut -f1))"
     warn "NOTE: H2 -> PG migration may require manual SQL adjustments."
@@ -220,6 +219,13 @@ main() {
     export_pokebinder_pg
     export_ahoyapp_h2
     create_env_files
+
+    # Rebuild JARs before Docker build
+    info "Building AhoyApp JAR..."
+    (cd "/home/ubuntu/AhoyApp/backend" && ./gradlew clean shadowJar) || error "AhoyApp build failed"
+    info "Building PokeBinder JAR..."
+    (cd "/home/ubuntu/pokedex/backend" && ./gradlew clean shadowJar) || error "PokeBinder build failed"
+
     start_compose
     verify_health
 

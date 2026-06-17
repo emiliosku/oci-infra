@@ -75,7 +75,7 @@ services:
       - proxy
       - backend
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/health"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -87,7 +87,7 @@ services:
     restart: unless-stopped
     env_file: secrets/poke-battles.env
     environment:
-      - DATABASE_URL=postgresql+asyncpg://poke_battles:${POKE_BATTLES_DB_PASSWORD}@postgres:5432/poke_battles
+      - DATABASE_URL=postgresql://poke_battles:${POKE_BATTLES_DB_PASSWORD}@postgres:5432/poke_battles
       - SHOWDOWN_SERVER_DIR=/opt/showdown
     depends_on:
       postgres:

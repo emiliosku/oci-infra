@@ -60,13 +60,13 @@ bash "${SCRIPT_DIR}/backup.sh" || warn "Backup failed, continuing anyway"
 # Build steps depend on the service
 case "${SERVICE}" in
     pokebinder)
-        REPO_DIR="/home/ubuntu/pokedex"
+        REPO_DIR="/home/ubuntu/pokedex/backend"
         if [ "${NO_TESTS}" = false ]; then
             info "Running PokeBinder tests..."
-            (cd "${REPO_DIR}" && ./gradlew :backend:test) || error "Tests failed"
+            (cd "${REPO_DIR}" && ./gradlew test) || error "Tests failed"
         fi
         info "Building PokeBinder JAR..."
-        (cd "${REPO_DIR}" && ./gradlew :backend:shadowJar) || error "Build failed"
+        (cd "${REPO_DIR}" && ./gradlew clean shadowJar) || error "Build failed"
         ;;
     ahoyapp)
         REPO_DIR="/home/ubuntu/AhoyApp/backend"
