@@ -159,8 +159,8 @@ start_compose() {
     done
     info "PostgreSQL is healthy"
 
-    info "Building and starting all services..."
-    docker compose build
+    info "Pulling and starting all services..."
+    docker compose pull
     docker compose up -d
 }
 
@@ -219,12 +219,6 @@ main() {
     export_pokebinder_pg
     export_ahoyapp_h2
     create_env_files
-
-    # Rebuild JARs before Docker build
-    info "Building AhoyApp JAR..."
-    (cd "/home/ubuntu/AhoyApp/backend" && ./gradlew clean shadowJar) || error "AhoyApp build failed"
-    info "Building PokeBinder JAR..."
-    (cd "/home/ubuntu/pokedex/backend" && ./gradlew clean shadowJar) || error "PokeBinder build failed"
 
     start_compose
     verify_health

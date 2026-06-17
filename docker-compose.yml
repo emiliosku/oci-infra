@@ -45,9 +45,7 @@ services:
       retries: 5
 
   pokebinder:
-    build:
-      context: /home/ubuntu/pokedex/backend
-      dockerfile: Dockerfile
+    image: ghcr.io/emiliosku/pokebinder-backend:latest
     restart: unless-stopped
     env_file: secrets/pokebinder.env
     depends_on:
@@ -63,9 +61,7 @@ services:
       retries: 3
 
   ahoyapp:
-    build:
-      context: /home/ubuntu/AhoyApp/backend
-      dockerfile: Dockerfile
+    image: ghcr.io/emiliosku/ahoyapp-backend:latest
     restart: unless-stopped
     env_file: secrets/ahoyapp.env
     depends_on:
@@ -81,9 +77,7 @@ services:
       retries: 3
 
   poke-battles-api:
-    build:
-      context: /home/ubuntu/poke-battles
-      dockerfile: packages/api/Dockerfile
+    image: ghcr.io/emiliosku/poke-battles-api:latest
     restart: unless-stopped
     env_file: secrets/poke-battles.env
     environment:
@@ -106,9 +100,7 @@ services:
       retries: 3
 
   poke-battles-showdown:
-    build:
-      context: /home/ubuntu/poke-battles
-      dockerfile: showdown/Dockerfile
+    image: ghcr.io/emiliosku/poke-battles-showdown:latest
     restart: unless-stopped
     volumes:
       - showdown-data:/opt/showdown
