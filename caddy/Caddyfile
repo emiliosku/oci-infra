@@ -18,7 +18,8 @@
 
 	# AhoyApp health (without stripping prefix)
 	handle /ahoy/health {
-		reverse_proxy ahoyapp:8080/health
+		rewrite * /api/v1/health
+		reverse_proxy http://ahoyapp:8080
 	}
 
 	# AhoyApp
@@ -41,7 +42,8 @@
 
 	# Poke-Battles health
 	handle /poke-battles/health {
-		reverse_proxy poke-battles-api:8000/health
+		rewrite * /health
+		reverse_proxy http://poke-battles-api:8000
 	}
 
 	# Default landing

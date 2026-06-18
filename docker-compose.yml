@@ -110,6 +110,7 @@ services:
     volumes:
       - showdown-data:/opt/showdown
     networks:
+      - proxy
       - backend
     deploy:
       resources:
