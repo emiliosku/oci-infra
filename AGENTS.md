@@ -25,11 +25,27 @@ Single-host Docker Compose with 6+ containers behind a Caddy reverse proxy. All 
 
 ## CI/CD Pipeline
 
-Images are built by GitHub Actions and pushed to GHCR (`ghcr.io/emiliosku/*`). On push to the default branch, the workflow:
+Each app repo has a single `build.yml` workflow with a gated pipeline:
 
-1. Builds the Docker image(s)
-2. Pushes to GHCR
-3. SSHs into this server and runs `docker compose pull && docker compose up -d` for the affected service
+```
+validate → build (Docker image) → deploy (SSH + restart + Caddy reload)
+```
+
+**Deploy only runs if validate passes.** This replaces branch protection (not available on free GitHub accounts for private repos).
+
+### Pipeline stages
+
+| Stage | What it does |
+|-------|-------------|
+| `validate` | Lint, typecheck, tests, coverage — must all pass |
+| `build` | Builds JAR/binary, builds Docker image for `linux/arm64`, pushes to GHCR |
+| `deploy` | SSHs into server, `docker compose pull`, `docker compose up -d`, reloads Caddy |
+
+On push/merge to the default branch, the full pipeline runs. On PRs, validate + build run but push & deploy are skipped.
+
+### Images are built for ARM64
+
+The server runs on OCI ARM instances (aarch64). Images are built with `platforms: linux/arm64` via QEMU emulation in GitHub Actions. All base images must support ARM64.
 
 ### Required GitHub Secrets (per repo)
 
@@ -44,11 +60,11 @@ The `GITHUB_TOKEN` needs **Read and write permissions** under:
 
 ### App Repos & GHCR Images
 
-| Repo | Image(s) | Branch |
-|------|----------|--------|
-| `emiliosku/poke-battles` | `poke-battles-api`, `poke-battles-showdown` | `main` |
-| `emiliosku/AhoyApp` | `ahoyapp-backend` | `master` |
-| `emiliosku/pokedex` | `pokebinder-backend` | `main` |
+| Repo | Image(s) | Default branch | CI gating |
+|------|----------|----------------|-----------|
+| `emiliosku/poke-battles` | `poke-battles-api`, `poke-battles-showdown` | `main` | Ruff lint + format, mypy strict, pytest + coverage |
+| `emiliosku/AhoyApp` | `ahoyapp-backend` | `master` | Backend unit tests, Kover coverage (60%) |
+| `emiliosku/pokedex` | `pokebinder-backend` | `main` | Backend unit tests, Kover coverage |
 
 ## Adding a New Backend
 

@@ -38,11 +38,16 @@ docker compose pull || error "Failed to pull images"
 info "Restarting all services..."
 docker compose up -d || error "Failed to restart services"
 
+# Reload Caddy config (picks up any Caddyfile changes)
+info "Reloading Caddy configuration..."
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null || \
+    warn "Caddy reload skipped (first start or container not ready)"
+
 # Health check
 info "Waiting for services to become healthy..."
 sleep 10
 
-for svc in pokebinder ahoyapp poke-battles-api; do
+for svc in caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-showdown; do
     local retries=0
     local healthy=false
     while [ $retries -lt 12 ]; do

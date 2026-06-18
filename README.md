@@ -70,9 +70,8 @@ Only Caddy ports 443 and 80 are externally accessible. All backend ports are iso
    chmod 640 caddy/certs/pokebinder.key
    ```
 
-4. **Build and start**:
+4. **Start the stack**:
    ```bash
-   docker compose build
    docker compose up -d
    ```
 
@@ -132,6 +131,7 @@ oci-infra/
 |   +-- restore-drill.sh     # Verify backup by restoring to temp DB
 |   +-- offsite-backup.sh    # rclone sync to offsite storage
 |   +-- deploy-stack.sh      # Initial deployment (installs Docker, migrates data)
+|   +-- pull-and-restart.sh  # Pull all images & restart full stack
 |   +-- redeploy.sh          # Rebuild + redeploy a single backend
 |   +-- register-backend.sh  # Add a new backend to the stack
 +-- secrets/                  # Per-backend .env files (gitignored)

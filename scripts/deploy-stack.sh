@@ -167,7 +167,7 @@ start_compose() {
 verify_health() {
     info "Verifying service health..."
 
-    local services="pokebinder ahoyapp poke-battles-api"
+    local services="caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-showdown"
     for svc in ${services}; do
         local retries=0
         local healthy=false

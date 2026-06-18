@@ -1,51 +1,51 @@
 {
-    local_certs
+	local_certs
 }
 
 :443 {
-    tls /etc/caddy/certs/pokebinder.crt /etc/caddy/certs/pokebinder.key
+	tls /etc/caddy/certs/pokebinder.crt /etc/caddy/certs/pokebinder.key
 
-    # PokeBinder API
-    handle /api/* {
-        uri strip_prefix /api
-        reverse_proxy pokebinder:8081
-    }
+	# PokeBinder API
+	handle /api/* {
+		uri strip_prefix /api
+		reverse_proxy pokebinder:8081
+	}
 
-    # PokeBinder health
-    handle /health {
-        reverse_proxy pokebinder:8081
-    }
+	# PokeBinder health
+	handle /health {
+		reverse_proxy pokebinder:8081
+	}
 
-    # AhoyApp
-    handle /ahoy/* {
-        uri strip_prefix /ahoy
-        reverse_proxy ahoyapp:8080
-    }
+	# AhoyApp health (without stripping prefix)
+	handle /ahoy/health {
+		reverse_proxy ahoyapp:8080/health
+	}
 
-    # AhoyApp health (without stripping prefix)
-    handle /ahoy/health {
-        reverse_proxy ahoyapp:8080/health
-    }
+	# AhoyApp
+	handle /ahoy/* {
+		uri strip_prefix /ahoy
+		reverse_proxy ahoyapp:8080
+	}
 
-    # Poke-Battles API
-    handle /poke-battles/api/* {
-        uri strip_prefix /poke-battles/api
-        reverse_proxy poke-battles-api:8000
-    }
+	# Poke-Battles API
+	handle /poke-battles/api/* {
+		uri strip_prefix /poke-battles/api
+		reverse_proxy poke-battles-api:8000
+	}
 
-    # Poke-Battles WebSocket
-    handle /poke-battles/ws/* {
-        uri strip_prefix /poke-battles
-        reverse_proxy poke-battles-api:8000
-    }
+	# Poke-Battles WebSocket
+	handle /poke-battles/ws/* {
+		uri strip_prefix /poke-battles
+		reverse_proxy poke-battles-api:8000
+	}
 
-    # Poke-Battles health
-    handle /poke-battles/health {
-        reverse_proxy poke-battles-api:8000/health
-    }
+	# Poke-Battles health
+	handle /poke-battles/health {
+		reverse_proxy poke-battles-api:8000/health
+	}
 
-    # Default landing
-    handle /* {
-        respond "PokeBinder Infrastructure" 200
-    }
+	# Default landing
+	handle /* {
+		respond "PokeBinder Infrastructure" 200
+	}
 }
