@@ -27,6 +27,7 @@ services:
       - pokebinder
       - ahoyapp
       - poke-battles-api
+      - poke-battles-web
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:2019/config/"]
       interval: 30s
@@ -103,6 +104,34 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  poke-battles-web:
+    image: ghcr.io/emiliosku/poke-battles-web:latest
+    restart: unless-stopped
+    depends_on:
+      poke-battles-api:
+        condition: service_healthy
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/poke-battles/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  poke-battles-showdown-client:
+    image: ghcr.io/emiliosku/poke-battles-showdown-client:latest
+    restart: unless-stopped
+    depends_on:
+      poke-battles-api:
+        condition: service_healthy
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
 
   poke-battles-showdown:
     image: ghcr.io/emiliosku/poke-battles-showdown:latest
