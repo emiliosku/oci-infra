@@ -53,12 +53,16 @@
 	}
 
 	# Poke-Battles web UI
+	handle /poke-battles/ {
+		reverse_proxy poke-battles-web:80
+	}
+
 	handle /poke-battles/* {
 		reverse_proxy poke-battles-web:80
 	}
 
 	handle /poke-battles {
-		redir /poke-battles/ 308
+		redir * /poke-battles/ 308
 	}
 
 	# Default landing

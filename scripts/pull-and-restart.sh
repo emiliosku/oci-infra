@@ -47,9 +47,9 @@ docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile 2>/dev/null
 info "Waiting for services to become healthy..."
 sleep 10
 
-for svc in caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-showdown; do
-    local retries=0
-    local healthy=false
+for svc in caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-web poke-battles-showdown-client poke-battles-showdown; do
+    retries=0
+    healthy=false
     while [ $retries -lt 12 ]; do
         if docker compose ps --format json "${svc}" 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); exit(0 if d.get('Health')=='healthy' else 1)" 2>/dev/null; then
             healthy=true

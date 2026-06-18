@@ -167,7 +167,7 @@ start_compose() {
 verify_health() {
     info "Verifying service health..."
 
-    local services="caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-showdown"
+    local services="caddy postgres pokebinder ahoyapp poke-battles-api poke-battles-web poke-battles-showdown-client poke-battles-showdown"
     for svc in ${services}; do
         local retries=0
         local healthy=false
@@ -192,6 +192,7 @@ verify_health() {
     curl -sk https://143.47.38.215/health && echo " (pokebinder)" || warn "PokeBinder health check failed"
     curl -sk https://143.47.38.215/ahoy/health && echo " (ahoyapp)" || warn "AhoyApp health check failed"
     curl -sk https://143.47.38.215/poke-battles/health && echo " (poke-battles)" || warn "Poke-Battles health check failed"
+    curl -sk https://143.47.38.215/poke-battles/ >/dev/null && echo "Poke-Battles web OK" || warn "Poke-Battles web check failed"
 }
 
 main() {
