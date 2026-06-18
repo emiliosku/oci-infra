@@ -12,8 +12,10 @@ Internet (:443)
 |  /api/*             -> pokebinder:8081   (strip /api)           |
 |  /health            -> pokebinder:8081                            |
 |  /ahoy/*            -> ahoyapp:8080      (strip /ahoy)          |
+|  /poke-battles/*     -> poke-battles-web:80                    |
 |  /poke-battles/api/* -> poke-battles-api:8000 (strip prefix)   |
-|  /poke-battles/ws/*  -> poke-battles-api:8000 (WebSocket)     |
+|  /poke-battles/ws/*  -> poke-battles-api:8000 (WebSocket)      |
+|  /poke-battles/showdown/* -> showdown-client:8000              |
 +-----------------------------------------------------------------+
       |           |              |
       v           v              v
@@ -45,7 +47,9 @@ Internet (:443)
 | `pokebinder` | Ktor (JVM) | 8081 (internal) | `pokebinder` PG |
 | `ahoyapp` | Ktor (JVM) | 8080 (internal) | `ahoyapp` PG |
 | `poke-battles-api` | FastAPI (Python) | 8000 (internal) | `poke_battles` PG |
+| `poke-battles-web` | React/Vite + nginx | 80 (internal) | N/A |
 | `poke-battles-showdown` | Node.js | 8000 (internal) | N/A |
+| `poke-battles-showdown-client` | Showdown web client | 8000 (internal) | N/A |
 
 Only Caddy ports 443 and 80 are externally accessible. All backend ports are isolated on Docker networks.
 
@@ -81,6 +85,7 @@ Only Caddy ports 443 and 80 are externally accessible. All backend ports are iso
    curl -sk https://143.47.38.215/health
    curl -sk https://143.47.38.215/ahoy/health
    curl -sk https://143.47.38.215/poke-battles/health
+   curl -sk https://143.47.38.215/poke-battles/
    ```
 
 ## Adding a New Backend
@@ -173,7 +178,7 @@ Backend ports (8080, 8081, 8000) are internal to Docker networks only.
 ### What Changed in Each Repo
 
 **`emiliosku/oci-infra`** (new repo):
-- `docker-compose.yml` — 6 services (caddy, postgres, pokebinder, ahoyapp, poke-battles-api, poke-battles-showdown)
+- `docker-compose.yml` — services for caddy, postgres, pokebinder, ahoyapp, poke-battles API/web/showdown/showdown-client
 - `caddy/Caddyfile` — routes for all 3 backends
 - `postgres/init-dbs.sh` — creates 3 PG users + databases on first init
 - `secrets/*.env` — per-backend environment configs
@@ -208,6 +213,6 @@ AhoyApp's H2 is already running in `MODE=PostgreSQL` compatibility mode, so the 
 
 ### Known Gotchas
 
-- The poke-battles frontend is a skeleton (no JS/TS source). The `poke-battles-web` container was intentionally dropped. When a frontend is built, add static file serving to Caddy.
+- The poke-battles frontend is served by `poke-battles-web` at `/poke-battles/`; API, WebSocket, and Showdown client routes remain separate Caddy handles.
 - Ports 8080, 8081, and 11434 (Ollama) should be closed from iptables after Docker migration. Only 22, 80, 443 need to be open.
 - The TLS private key was mode 644; tightened to 640 for defense-in-depth.

@@ -46,6 +46,21 @@
 		reverse_proxy http://poke-battles-api:8000
 	}
 
+	# Poke-Battles Showdown client fallback/debug view
+	handle /poke-battles/showdown/* {
+		uri strip_prefix /poke-battles/showdown
+		reverse_proxy poke-battles-showdown-client:8000
+	}
+
+	# Poke-Battles web UI
+	handle /poke-battles/* {
+		reverse_proxy poke-battles-web:80
+	}
+
+	handle /poke-battles {
+		redir /poke-battles/ 308
+	}
+
 	# Default landing
 	handle /* {
 		respond "PokeBinder Infrastructure" 200
