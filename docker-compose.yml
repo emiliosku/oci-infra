@@ -114,7 +114,7 @@ services:
     networks:
       - proxy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost/poke-battles/"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/poke-battles/"]
       interval: 30s
       timeout: 5s
       retries: 3
