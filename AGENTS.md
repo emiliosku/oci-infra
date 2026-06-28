@@ -66,6 +66,20 @@ The `GITHUB_TOKEN` needs **Read and write permissions** under:
 | `emiliosku/AhoyApp` | `ahoyapp-backend` | `master` | Backend unit tests, Kover coverage (60%) |
 | `emiliosku/pokedex` | `pokebinder-backend` | `main` | Backend unit tests, Kover coverage |
 
+## Checking Build Status
+
+**Use the `gh` CLI to inspect pipeline runs and job logs.** It authenticates with the repo's `GITHUB_TOKEN`, which sidesteps the 60 req/hr unauthenticated rate limit on `api.github.com` and is the only way to fetch job logs (unauthenticated requests return 403). Polling `curl https://api.github.com/...` in a loop burns the quota in a couple of minutes — each `runs`/`jobs` call plus any nested `Link`-header follow-up costs 1–3 requests — and then you're locked out for an hour.
+
+```sh
+gh run list --workflow build.yml --limit 5
+gh run view <run-id> --json status,conclusion,headSha,createdAt
+gh run watch <run-id>                # blocks until the run completes
+gh api repos/:owner/:repo/actions/runs/<run-id>/jobs --jq '.jobs[] | "\(.name) \(.conclusion)"'
+gh run view <run-id> --log-failed    # only the failing steps
+```
+
+If `gh` is unavailable, `curl` with a `GITHUB_TOKEN` set in the environment (`curl -H "Authorization: token $GITHUB_TOKEN" ...`) is the next-best option. Save the token in `~/.config/gh/hosts.yml` or export it before long polling loops.
+
 ## Adding a New Backend
 
 1. Run `./scripts/register-backend.sh --name <name> --port <port> --route <route> [--pg-db <db>]`
