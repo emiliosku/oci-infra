@@ -133,6 +133,8 @@ cmd_db() {
         [[ -z $exists ]] || die "role $DB exists but secrets/$app.env has no DB_PASSWORD; add the role's current password there"
         pw=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32)
         touch "$SECRETS/$app.env"; chmod 600 "$SECRETS/$app.env"
+        # A file without a trailing newline would glue this onto its last line.
+        [[ -z $(tail -c1 "$SECRETS/$app.env") ]] || echo >>"$SECRETS/$app.env"
         echo "DB_PASSWORD=$pw" >>"$SECRETS/$app.env"
         info "generated DB_PASSWORD in secrets/$app.env"
       fi
