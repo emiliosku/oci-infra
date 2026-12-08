@@ -158,6 +158,8 @@ backup_app() {  # backup_app <app> <dest-dir>
 
 encrypt_and_sum() {
   local dest=$1 f key="$SECRETS/backup-key.txt"
+  # Nothing to back up (app without DB or DATA_DIRS): drop the empty dir.
+  compgen -G "$dest/*" >/dev/null || { rmdir "$dest"; return 0; }
   if [[ -f $key ]]; then
     command -v age >/dev/null || die "secrets/backup-key.txt exists but age is not installed"
     for f in "$dest"/*.gz; do [[ -e $f ]] || continue; age -r "$(head -1 "$key")" -o "$f.age" "$f" && rm "$f"; done
@@ -350,7 +352,7 @@ cmd_remove() {
   fi
   local dest; dest="$BACKUPS/removed-$app-$(date -u +%Y%m%d_%H%M%S)"
   mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
-  info "final backup in $dest"
+  [[ -d $dest ]] && info "final backup in $dest"
   dc "$app" down -v --remove-orphans
   [[ -n $DB ]] && cmd_db drop "$app" --yes
   [[ -d $DATA/$app ]] && docker run --rm -v "$DATA:/d" busybox rm -rf "/d/$app"
