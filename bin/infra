@@ -16,6 +16,7 @@ SECRETS="$ROOT/secrets"
 STATE="$ROOT/state"
 BACKUPS="$ROOT/backups"
 DATA="$ROOT/data"
+_INFRA_LOCKED="" PREDEPLOY_DIR=""
 
 # shellcheck source-path=SCRIPTDIR/..
 # shellcheck source=infra.conf
@@ -54,7 +55,8 @@ Data
 
 Host
   reload                      validate and reload Caddy
-  prune                       remove images unused for 3+ days and build cache
+  prune [--dry-run]           remove images unused for 3+ days (keeping each app's current
+                              and previous pins) and old build cache
   cron                        install the nightly backup + weekly prune crontab
   ci-hook                     forced command for the CI deploy key (see README)
 EOF
@@ -95,13 +97,23 @@ dc() {
 
 psql_su() { dc core exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 
+# Returns non-zero (never exits) so callers decide whether a failed reload is fatal.
 caddy_reload() {
   local out
   out=$(dc core exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
-    || { echo "$out" | grep -v '"level":"info"' >&2; die "Caddy config is invalid; not reloading"; }
+    || { echo "$out" | grep -v '"level":"info"' >&2; warn "Caddy config is invalid; not reloading"; return 1; }
   out=$(dc core exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
-    || { echo "$out" >&2; die "caddy reload failed"; }
+    || { echo "$out" >&2; warn "caddy reload failed"; return 1; }
   info "caddy reloaded"
+}
+
+# One mutating operation (deploy/rollback/new/remove) at a time on this host,
+# whether it comes from CI or a shell. Re-entrant within one process.
+take_lock() {
+  [[ -n ${_INFRA_LOCKED:-} ]] && return 0
+  exec 9>"$STATE/.deploy.lock"
+  flock -w 600 9 || die "timed out waiting for another deploy (state/.deploy.lock)"
+  _INFRA_LOCKED=1
 }
 
 secret_get() { [[ -f $SECRETS/$1.env ]] && sed -n "s/^$2=//p" "$SECRETS/$1.env" | tail -1; }
@@ -123,6 +135,8 @@ cmd_db() {
       psql_su -q -v role="$DB" -v pw="$pw" -v db="$DB" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'role', :'pw')
   WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
+-- An existing role always gets the password stored in secrets/<app>.env.
+SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'role', :'pw') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'role')
   WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db') \gexec
 \c :db
@@ -164,7 +178,13 @@ encrypt_and_sum() {
   compgen -G "$dest/*" >/dev/null || { rmdir "$dest"; return 0; }
   if [[ -f $key ]]; then
     command -v age >/dev/null || die "secrets/backup-key.txt exists but age is not installed"
-    for f in "$dest"/*.gz; do [[ -e $f ]] || continue; age -r "$(head -1 "$key")" -o "$f.age" "$f" && rm "$f"; done
+    local recipient
+    recipient=$(age-keygen -y "$key") || die "secrets/backup-key.txt is not an age identity (create it with age-keygen)"
+    for f in "$dest"/*.gz; do
+      [[ -e $f ]] || continue
+      age -r "$recipient" -o "$f.age" "$f" || die "age failed on $f; refusing to keep a plaintext backup"
+      rm "$f"
+    done
   fi
   (cd "$dest" && sha256sum -- * >checksums.sha256)
 }
@@ -199,6 +219,7 @@ predeploy_backup() {  # keeps the last 5 per app in backups/predeploy/<app>/
   [[ -n $DB || -n $DATA_DIRS ]] || return 0
   local dest; dest="$BACKUPS/predeploy/$app/$(date -u +%Y%m%d_%H%M%S)"
   mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
+  if [[ -d $dest ]]; then PREDEPLOY_DIR=$dest; fi
   # shellcheck disable=SC2012
   ls -1d "$BACKUPS/predeploy/$app"/* | sort -r | tail -n +6 | xargs -r rm -rf
 }
@@ -246,7 +267,7 @@ pinned_ref() { grep -m1 "^${2}@" <<<"$(docker image inspect --format '{{range .R
 
 cmd_deploy() {
   local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "use: infra up core"
-  shift; load_app "$app"
+  shift; load_app "$app"; take_lock
   local -A want=(); local arg svc
   for arg in "$@"; do
     [[ $arg =~ ^([a-z0-9-]+)=(sha256:[0-9a-f]{64})$ ]] || die "bad image arg '$arg' (want svc=sha256:<64 hex>)"
@@ -278,16 +299,19 @@ cmd_deploy() {
     return
   fi
 
+  PREDEPLOY_DIR=''
   predeploy_backup "$app"
   [[ -f $lock ]] && cp "$lock" "$STATE/history/$app/$(date -u +%Y%m%d_%H%M%S).lock"
   mv "$new" "$lock"
   if dc "$app" up -d --remove-orphans --wait --wait-timeout 300; then
     info "$app deployed and healthy"
-    caddy_reload >/dev/null 2>&1 || warn "caddy reload failed (is core up?)"
+    caddy_reload || warn "$app is up, but Caddy did not reload (see above)"
   else
     warn "$app did not become healthy"
     dc "$app" ps -a >&2 || true
     rollback_to_previous "$app" || true
+    # Rollback restores images only. Migrations the new version ran stay applied.
+    [[ -n $PREDEPLOY_DIR ]] && warn "if the new version migrated the DB, restore from $PREDEPLOY_DIR"
     die "deploy of $app failed"
   fi
 }
@@ -303,7 +327,7 @@ rollback_to_previous() {
 }
 
 cmd_rollback() {
-  local app=${1:-}; need_app "$app"
+  local app=${1:-}; need_app "$app"; take_lock
   rollback_to_previous "$app" && info "$app rolled back"
 }
 
@@ -312,6 +336,7 @@ cmd_new() {
   local app=${1:-}; shift || true
   valid_name "${app:-}" || die "usage: infra new <app> --image <repo> --port <n> [--db] [--host <sub>] [--health <path>]"
   [[ $app != core && ! -e $APPS/$app ]] || die "apps/$app already exists"
+  [[ ! -e $SECRETS/$app.env ]] || die "secrets/$app.env already exists (left over from an old $app?); move it away first"
   local image='' port='' db='' host=$app health=/
   while (( $# )); do
     case $1 in
@@ -325,6 +350,7 @@ cmd_new() {
   valid_name "$host" || die "invalid --host"
   local h; for h in $(list_apps); do load_app "$h"; [[ $HOST != "$host" ]] || die "host $host is used by $h"; done
 
+  take_lock
   mkdir -p "$APPS/$app"
   local f out
   for f in "$ROOT"/templates/app/*; do
@@ -347,7 +373,7 @@ cmd_new() {
 
 cmd_remove() {
   local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "refusing to remove core"
-  load_app "$app"
+  load_app "$app"; take_lock
   if [[ ${2:-} != --yes ]]; then
     read -r -p "Remove $app (containers, volumes, DB ${DB:-none}, data/$app)? A backup is taken first. Type the app name: " c
     [[ $c == "$app" ]] || die aborted
@@ -359,7 +385,7 @@ cmd_remove() {
   [[ -n $DB ]] && cmd_db drop "$app" --yes
   [[ -d $DATA/$app ]] && docker run --rm -v "$DATA:/d" busybox rm -rf "/d/$app"
   rm -rf "${APPS:?}/$app" "$SECRETS/$app.env" "$STATE/$app.lock" "$STATE/history/$app" "$BACKUPS/predeploy/$app"
-  caddy_reload
+  caddy_reload || warn "reload Caddy once fixed: infra reload"
   info "$app removed — commit the deletion of apps/$app"
 }
 
@@ -380,8 +406,34 @@ cmd_status() {
 }
 
 # ---------------------------------------------------------------- host
+# Removes images older than 72h that no container uses, except each app's
+# current pins and its previous deploy (so `infra rollback` works offline).
 cmd_prune() {
-  docker image prune -a -f --filter until=72h
+  local dry=false; [[ ${1:-} == --dry-run ]] && dry=true
+  local -A keep=(); local f id ref app prev created n=0
+  while read -r id; do [[ -n $id ]] && keep[$id]=1; done \
+    < <(docker ps -aq | xargs -r docker inspect --format '{{.Image}}')
+  local -a pinfiles=("$STATE"/*.lock)
+  for app in $(list_apps); do
+    prev=$(ls -1 "$STATE/history/$app"/*.lock 2>/dev/null | sort | tail -1) || true
+    [[ -n $prev ]] && pinfiles+=("$prev")
+  done
+  for f in "${pinfiles[@]}"; do
+    [[ -f $f ]] || continue
+    while IFS= read -r ref; do
+      id=$(docker image inspect --format '{{.Id}}' "${ref#*=}" 2>/dev/null) && keep[$id]=1
+    done <"$f"
+  done
+  local cutoff; cutoff=$(date -d '72 hours ago' +%s)
+  while read -r id; do
+    [[ -n ${keep[$id]:-} ]] && continue
+    created=$(docker image inspect --format '{{.Created}}' "$id" 2>/dev/null) || continue
+    (( $(date -d "$created" +%s) < cutoff )) || continue
+    if $dry; then echo "would remove $id $(docker image inspect --format '{{join .RepoTags ","}}{{join .RepoDigests ","}}' "$id" | cut -c1-100)"
+    else docker rmi -f "$id" >/dev/null 2>&1 && n=$((n + 1)); fi
+  done < <(docker image ls -q --no-trunc | sort -u)
+  $dry && return 0
+  info "pruned $n images (kept ${#keep[@]} in use or pinned)"
   docker builder prune -a -f --filter until=72h
 }
 
@@ -409,8 +461,6 @@ cmd_ci_hook() {
       valid_name "$app" && [[ -f $APPS/$app/app.conf ]] || die "ci-hook: unknown app '$app'"
       (( ${#words[@]} >= 3 )) || die "ci-hook: deploy needs at least one svc=sha256:<digest>"
       local w; for w in "${words[@]:2}"; do [[ $w =~ ^[a-z0-9-]+=sha256:[0-9a-f]{64}$ ]] || die "ci-hook: bad arg '$w'"; done
-      # One deploy at a time on this host.
-      exec 9>"$STATE/.deploy.lock"; flock -w 600 9 || die "ci-hook: timed out waiting for another deploy"
       cmd_deploy "${words[@]:1}" ;;
     status) cmd_status ;;
     *) die "ci-hook: only 'deploy <app> <svc>=sha256:<digest>...' and 'status' are allowed" ;;
@@ -434,8 +484,8 @@ main() {
     backup) cmd_backup "$@" ;;
     restore-drill) cmd_restore_drill "$@" ;;
     offsite) cmd_offsite ;;
-    reload) caddy_reload ;;
-    prune) cmd_prune ;;
+    reload) caddy_reload || exit 1 ;;
+    prune) cmd_prune "$@" ;;
     cron) cmd_cron ;;
     ci-hook) cmd_ci_hook ;;
     help|-h|--help) usage ;;

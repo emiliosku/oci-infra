@@ -5,14 +5,18 @@
 #   deploy:
 #     needs: [build]
 #     if: github.event_name != 'pull_request'
+#     permissions: { contents: read, actions: read }
 #     uses: emiliosku/oci-infra/.github/workflows/deploy.yml@main
 #     with:
 #       app: pokebinder
 #       images: pokebinder=${{ needs.build.outputs.digest }}
-#     secrets: inherit
+#     secrets:
+#       SSH_HOST: ${{ secrets.SSH_HOST }}
+#       SSH_USER: ${{ secrets.SSH_USER }}
+#       SSH_KEY: ${{ secrets.SSH_KEY }}
 #
-# Required repo secrets: SSH_HOST, SSH_USER, SSH_KEY (the restricted ci-deploy
-# key; on the server it can only run `bin/infra ci-hook`).
+# SSH_KEY is the restricted ci-deploy key: on the server it can only run
+# `bin/infra ci-hook`. Pass only these three secrets, never `secrets: inherit`.
 name: Deploy to OCI
 
 on:
@@ -23,19 +27,62 @@ on:
         required: true
         type: string
       images:
-        description: Space-separated <compose-service>=sha256:<digest> pairs
+        description: Space-separated <compose-service>=sha256:<digest> pairs (every service of the app)
         required: true
         type: string
+    secrets:
+      SSH_HOST:
+        required: true
+      SSH_USER:
+        required: true
+      SSH_KEY:
+        required: true
+
+# The server's public host keys (/etc/ssh/ssh_host_*_key.pub, read over an
+# already-verified SSH session). Update both lines if the host is rebuilt.
+env:
+  HOST_KEYS: |
+    ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGwlAO4SPin2gdt6AQEBFCAgxonEGMRxjV4lTx4Xiiq4
+    ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPf6V29hGZo9mUclyYCvQSU2JY0wue2RJNR8VNkOrY7qaBUc5ZlWVMTTrQiLYk7m3ihQ8jh2V8bYzOoBh2GMv5I=
 
 jobs:
   deploy:
     name: Deploy ${{ inputs.app }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    # Serializes deploys of one app. A newer queued run replaces an older
+    # pending one; callers always pass every service, so nothing is lost.
     concurrency:
       group: oci-deploy-${{ inputs.app }}
       cancel-in-progress: false
     steps:
+      - name: Skip if a newer run of this workflow supersedes this one
+        id: newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # An older commit whose build finished late must not overwrite a newer
+          # deploy. Newer runs that are still going or succeeded win; failed or
+          # cancelled ones don't count.
+          wf=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
+          newer=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=$BRANCH&event=push&per_page=20" \
+            --jq "[.workflow_runs[] | select(.run_number > $RUN_NUMBER)
+                   | select(.status != \"completed\" or .conclusion == \"success\")] | length")
+          if (( newer > 0 )); then
+            echo "::notice::Skipping deploy: $newer newer run(s) on $BRANCH will deploy a newer build."
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+          fi
+
       - name: Deploy by digest over the restricted SSH key
+        if: steps.newer.outputs.skip != 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -51,12 +98,13 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \
+          while read -r key; do [[ -n $key ]] && echo "$SSH_HOST $key"; done <<<"$HOST_KEYS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
             "$SSH_USER@$SSH_HOST" "deploy $APP $IMAGES"
 
       - name: Show host status
-        if: always()
+        if: always() && steps.newer.outputs.skip != 'true'
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
-        run: ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" status || true
+        run: ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" status || true

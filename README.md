@@ -103,14 +103,22 @@ workflow with the **digests**:
 deploy:
   needs: [build]
   if: github.event_name != 'pull_request'
+  permissions: { contents: read, actions: read }
   uses: emiliosku/oci-infra/.github/workflows/deploy.yml@main
   with:
     app: poke-battles
     images: >-
       poke-battles-api=${{ needs.api.outputs.digest }}
       poke-battles-web=${{ needs.web.outputs.digest }}
-  secrets: inherit
+  secrets:   # only these three; never `secrets: inherit`
+    SSH_HOST: ${{ secrets.SSH_HOST }}
+    SSH_USER: ${{ secrets.SSH_USER }}
+    SSH_KEY: ${{ secrets.SSH_KEY }}
 ```
+
+The workflow pins the server's SSH host keys, times out after 30 minutes, and
+skips a deploy when a newer run on the same branch is in progress or already
+succeeded, so an older build that finishes late can't overwrite a newer one.
 
 The `ci-deploy` key in `~/.ssh/authorized_keys` is restricted to the CLI:
 
@@ -119,18 +127,29 @@ command="/home/ubuntu/oci-infra/bin/infra ci-hook",restrict ssh-ed25519 AAAA... 
 ```
 
 so CI can only run `deploy <app> <service>=sha256:<digest>...` and `status`.
-Services not listed in a deploy keep their current pin. Deploys are serialized
-with a lock, take a pre-deploy backup (last 5 per app in `backups/predeploy/`),
-and roll back automatically if the app does not become healthy.
+Services not listed in a deploy keep their current pin. Deploys, rollbacks,
+`new` and `remove` are serialized with a host-wide lock (CI and shell alike).
+Each deploy takes a pre-deploy backup (last 5 per app in `backups/predeploy/`)
+and rolls back automatically if the app does not become healthy.
+
+Rollback restores **images only**. If a new version ran DB migrations before
+failing, the old image runs against the migrated schema: keep migrations
+backward-compatible (expand, then contract), or restore the pre-deploy dump
+that the failed deploy prints.
 
 ## Backups
 
-- `bin/infra cron` installs the nightly backup (03:00) and a weekly image prune.
+- `bin/infra cron` installs the nightly backup (03:00) and a weekly image prune
+  (`infra prune [--dry-run]`), which keeps each app's current and previous pins
+  so rollback works without the registry.
 - Each run writes `backups/<UTC timestamp>/` with `<app>.sql.gz`,
   `<app>-data.tar.gz` (for `DATA_DIRS`), `globals.sql.gz` (roles) and checksums.
 - Retention: 14 daily, 8 weekly and 6 monthly (`infra.conf`).
-- If `secrets/backup-key.txt` holds an [age](https://age-encryption.org)
-  recipient, dumps are encrypted. `bin/infra offsite` syncs `backups/` with rclone.
+- If `secrets/backup-key.txt` exists (an [age](https://age-encryption.org)
+  identity from `age-keygen -o secrets/backup-key.txt`), dumps are encrypted to
+  its public key and the plaintext is removed; an encryption failure aborts the
+  backup. Keep a copy of that file off the server: offsite copies are useless
+  without it. `bin/infra offsite` syncs `backups/` with rclone.
 
 ## Security
 
@@ -144,6 +163,23 @@ and roll back automatically if the app does not become healthy.
 - 2026-06: bare-metal systemd services migrated to one Docker Compose stack.
 - 2026-12: split into per-app compose projects + `bin/infra`; subdomains on
   sslip.io; digest-pinned deploys with rollback; restricted CI key.
+
+### One-time migration from the single `oci-infra` project (done 2026-12-08)
+
+Kept for reference and for rebuilding from an old checkout. The old project
+held ports 80/443 and the same volumes, so it had to be stopped first.
+
+1. `bin/infra backup` won't work yet; take a `pg_dumpall` from the old postgres.
+2. Secrets: `secrets/core.env` gets `POSTGRES_PASSWORD` from the old root
+   `.env`; each `secrets/<app>.env` gets its `DB_PASSWORD` (poke-battles: the old
+   `POKE_BATTLES_DB_PASSWORD`); `secrets/caddy.env` gets
+   `VALKYRIE_BASIC_AUTH_HASH`. Then move the old `.env` out of the repo root.
+3. `mv caddy/certs/pokebinder.key core/certs/` (gitignored, so `git pull`
+   doesn't move it). Valkyrie data moves to `data/valkyrie/{import,annotations}`.
+4. Stop the old stack, keeping volumes:
+   `docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=oci-infra)`
+5. `bin/infra up core`, then `bin/infra deploy <app>` per app (pin the digests
+   that were running), `bin/infra status`, `bin/infra cron`.
 
 ## GHCR access (server)
 
