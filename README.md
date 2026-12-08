@@ -144,3 +144,10 @@ and roll back automatically if the app does not become healthy.
 - 2026-06: bare-metal systemd services migrated to one Docker Compose stack.
 - 2026-12: split into per-app compose projects + `bin/infra`; subdomains on
   sslip.io; digest-pinned deploys with rollback; restricted CI key.
+
+## GHCR access (server)
+
+The server pulls private images with a classic PAT that has **only**
+`read:packages`, stored by `docker login ghcr.io -u emiliosku` in
+`~/.docker/config.json`. When it expires, deploys fail with
+`cannot pull … (registry login expired?)`; create a new token and log in again.
