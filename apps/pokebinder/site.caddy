@@ -1,3 +1,9 @@
 pokebinder.{$BASE_DOMAIN} {
-	reverse_proxy pokebinder:8081
+	# The Android client calls /api/v1/...; the backend serves /v1/... (same as legacy).
+	handle_path /api/* {
+		reverse_proxy pokebinder:8081
+	}
+	handle {
+		reverse_proxy pokebinder:8081
+	}
 }
