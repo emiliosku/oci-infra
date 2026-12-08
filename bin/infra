@@ -230,6 +230,13 @@ cmd_offsite() {
 }
 
 # ---------------------------------------------------------------- deploy
+# Pull an image; if the registry is unreachable, accept an identical local copy.
+pull() {
+  docker pull -q --platform "$PLATFORM" "$1" >/dev/null && return 0
+  docker image inspect "$1" >/dev/null 2>&1 || die "cannot pull $1 (registry login expired? see README: GHCR access)"
+  warn "registry pull failed; using local copy of $1"
+}
+
 # Resolve the digest-pinned reference of a pulled image.
 pinned_ref() { grep -m1 "^${2}@" <<<"$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1")"; }
 
@@ -250,11 +257,11 @@ cmd_deploy() {
     svc=${pair%%=*}; repo=${pair#*=}; var=$(image_var "$svc")
     if [[ -n ${want[$svc]:-} ]]; then
       ref="$repo@${want[$svc]}"
-      docker pull -q --platform "$PLATFORM" "$ref" >/dev/null
+      pull "$ref"
     elif (( $# )) && [[ -f $lock ]] && grep -q "^$var=" "$lock"; then
       ref=$(sed -n "s/^$var=//p" "$lock")   # partial deploy: keep current pin
     else
-      docker pull -q --platform "$PLATFORM" "$repo:latest" >/dev/null
+      pull "$repo:latest"
       ref=$(pinned_ref "$repo:latest" "$repo") || die "could not resolve digest of $repo:latest"
     fi
     echo "$var=$ref" >>"$new"
@@ -287,7 +294,7 @@ rollback_to_previous() {
   [[ -n $prev ]] || { warn "no previous deploy of $app to roll back to"; return 1; }
   warn "rolling $app back to $(basename "$prev" .lock)"
   mv "$prev" "$STATE/$app.lock"
-  while read -r line; do docker pull -q --platform "$PLATFORM" "${line#*=}" >/dev/null; done <"$STATE/$app.lock"
+  while read -r line; do pull "${line#*=}"; done <"$STATE/$app.lock"
   dc "$app" up -d --remove-orphans --wait --wait-timeout 300
 }
 
