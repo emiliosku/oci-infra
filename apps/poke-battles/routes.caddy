@@ -1,0 +1,22 @@
+handle /poke-battles/api/* {
+	uri strip_prefix /poke-battles/api
+	reverse_proxy poke-battles-api:8000
+}
+handle /poke-battles/ws/* {
+	uri strip_prefix /poke-battles
+	reverse_proxy poke-battles-api:8000
+}
+handle /poke-battles/health {
+	rewrite * /health
+	reverse_proxy poke-battles-api:8000
+}
+handle /poke-battles/showdown/* {
+	uri strip_prefix /poke-battles/showdown
+	reverse_proxy poke-battles-showdown-client:8000
+}
+handle /poke-battles/* {
+	reverse_proxy poke-battles-web:80
+}
+handle /poke-battles {
+	redir * /poke-battles/ 308
+}

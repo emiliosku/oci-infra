@@ -1,0 +1,23 @@
+# Core Caddyfile. Apps are added by dropping files into apps/<app>/:
+#   site.caddy    a site block for <host>.{$BASE_DOMAIN} (public TLS, automatic)
+#   legacy.caddy  optional `handle` blocks served on the bare IP (old clients)
+{
+	# Admin API stays inside the container (used for reloads + healthcheck).
+	admin 127.0.0.1:2019
+	# Clients connecting by bare IP send no SNI; treat them as the legacy site.
+	default_sni {$PUBLIC_IP}
+}
+
+import /etc/caddy/apps/*/site.caddy
+
+# Legacy: bare IP with the self-signed certificate pinned by old Android
+# builds. Remove an app's legacy.caddy once its clients use the subdomain.
+https://{$PUBLIC_IP} {
+	tls /etc/caddy/certs/pokebinder.crt /etc/caddy/certs/pokebinder.key
+
+	import /etc/caddy/apps/*/legacy.caddy
+
+	handle {
+		respond "PokeBinder Infrastructure" 200
+	}
+}

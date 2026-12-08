@@ -1,0 +1,7 @@
+handle /api/* {
+	uri strip_prefix /api
+	reverse_proxy pokebinder:8081
+}
+handle /health {
+	reverse_proxy pokebinder:8081
+}

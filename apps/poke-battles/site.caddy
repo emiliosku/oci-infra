@@ -1,0 +1,5 @@
+battles.{$BASE_DOMAIN} {
+	# The web bundle is still built for the /poke-battles/ base path.
+	redir / /poke-battles/ 308
+	import /etc/caddy/apps/poke-battles/routes.caddy
+}

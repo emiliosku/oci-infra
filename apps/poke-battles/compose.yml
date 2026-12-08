@@ -1,0 +1,76 @@
+name: poke-battles
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  poke-battles-api:
+    image: ${IMAGE_POKE_BATTLES_API:-ghcr.io/emiliosku/poke-battles-api:latest}
+    restart: unless-stopped
+    env_file: [secrets/poke-battles.env]
+    environment:
+      DATABASE_URL: postgresql://poke_battles:${DB_PASSWORD}@postgres:5432/poke_battles
+      SHOWDOWN_SERVER_DIR: /opt/showdown
+    depends_on:
+      poke-battles-showdown: { condition: service_started }
+    volumes:
+      - showdown-data:/opt/showdown
+    networks: [edge, db]
+    mem_limit: 2g
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  poke-battles-web:
+    image: ${IMAGE_POKE_BATTLES_WEB:-ghcr.io/emiliosku/poke-battles-web:latest}
+    restart: unless-stopped
+    depends_on:
+      poke-battles-api: { condition: service_healthy }
+    networks: [edge]
+    mem_limit: 128m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/poke-battles/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  poke-battles-showdown:
+    image: ${IMAGE_POKE_BATTLES_SHOWDOWN:-ghcr.io/emiliosku/poke-battles-showdown:latest}
+    restart: unless-stopped
+    volumes:
+      - showdown-data:/opt/showdown
+    networks: [edge]
+    mem_limit: 1g
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  poke-battles-showdown-client:
+    image: ${IMAGE_POKE_BATTLES_SHOWDOWN_CLIENT:-ghcr.io/emiliosku/poke-battles-showdown-client:latest}
+    restart: unless-stopped
+    depends_on:
+      poke-battles-api: { condition: service_healthy }
+    networks: [edge]
+    mem_limit: 256m
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:8000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+volumes:
+  showdown-data: { external: true, name: oci-infra_showdown-data }
+
+networks:
+  edge: { external: true }
+  db: { external: true }

@@ -1,0 +1,3 @@
+__HOST__.{$BASE_DOMAIN} {
+	reverse_proxy __APP__:__PORT__
+}

@@ -1,0 +1,22 @@
+name: pokebinder
+
+services:
+  pokebinder:
+    image: ${IMAGE_POKEBINDER:-ghcr.io/emiliosku/pokebinder-backend:latest}
+    restart: unless-stopped
+    env_file: [secrets/pokebinder.env]
+    # Heap follows the container limit instead of the image's fixed -Xms/-Xmx.
+    entrypoint: ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-jar", "app.jar"]
+    networks: [edge, db]
+    mem_limit: 2g
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+networks:
+  edge: { external: true }
+  db: { external: true }

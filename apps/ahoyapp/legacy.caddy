@@ -1,0 +1,8 @@
+handle /ahoy/health {
+	rewrite * /api/v1/health
+	reverse_proxy ahoyapp:8080
+}
+handle /ahoy/* {
+	uri strip_prefix /ahoy
+	reverse_proxy ahoyapp:8080
+}

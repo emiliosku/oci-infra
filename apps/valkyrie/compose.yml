@@ -1,0 +1,27 @@
+name: valkyrie
+
+services:
+  valkyrie-mom-ai-author:
+    image: ${IMAGE_VALKYRIE_MOM_AI_AUTHOR:-ghcr.io/emiliosku/valkyrie-mom-ai-author:latest}
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      MOM_CONTENT_ROOT: /app/content/MoM
+      MOM_AI_IMPORT_ROOT: /opt/valkyrie-import
+      MOM_AI_DATA_DIR: /var/lib/mom-ai-author
+    volumes:
+      - ./data/valkyrie/import:/opt/valkyrie-import:ro
+      # The image runs as `node` (uid 1000); the host dir must be owned by uid 1000.
+      - ./data/valkyrie/annotations:/var/lib/mom-ai-author
+    networks: [edge]
+    mem_limit: 512m
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  edge: { external: true }

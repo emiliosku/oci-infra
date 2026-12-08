@@ -1,218 +1,146 @@
 # OCI Infrastructure
 
-Docker Compose stack for hosting multiple backends on a single Oracle Cloud ARM instance.
-
-## Architecture
+Hosts several independent apps on one Oracle Cloud ARM instance
+(`ubuntu@143.47.38.215`, 4 OCPU / 24 GB, arm64). Each app is a folder under
+`apps/` and runs as **its own compose project**, so deploying, stopping or
+removing one app never restarts another. Everything is driven by `bin/infra`.
 
 ```
-Internet (:443)
-      |
-      v
-+-- Caddy (reverse proxy, TLS) -----------------------------------+
-|  /api/*             -> pokebinder:8081   (strip /api)           |
-|  /health            -> pokebinder:8081                            |
-|  /ahoy/*            -> ahoyapp:8080      (strip /ahoy)          |
-|  /poke-battles/*     -> poke-battles-web:80                    |
-|  /poke-battles/api/* -> poke-battles-api:8000 (strip prefix)   |
-|  /poke-battles/ws/*  -> poke-battles-api:8000 (WebSocket)      |
-|  /poke-battles/showdown/* -> showdown-client:8000              |
-+-----------------------------------------------------------------+
-      |           |              |
-      v           v              v
-+----------+ +----------+ +--------------------+
-| pokebinder| | ahoyapp  | | poke-battles-api  |
-| Ktor      | | Ktor     | | FastAPI/uvicorn   |
-| :8081     | | :8080    | | :8000             |
-+-----+-----+ +----+-----+ +--------+----------+
-      |              |                |
-      v              v                v
-+-----------------------------------------+
-|        PostgreSQL 16 (container)        |
-|  databases: pokebinder, ahoyapp,       |
-|             poke_battles               |
-+-----------------------------------------+
-                          +------------------+
-                          | showdown-server  |
-                          | Node.js :8000    |
-                          | (internal only)  |
-                          +------------------+
+                    Internet :443
+                         │
+        ┌────────────────┴──────────────────┐
+        │ core: Caddy                        │  <host>.143-47-38-215.sslip.io → public TLS (automatic)
+        │  apps/*/site.caddy  apps/*/legacy  │  https://143.47.38.215/<path>  → legacy, self-signed
+        └────────────────┬──────────────────┘
+                 network │ edge
+   ┌──────────┬──────────┼────────────┬─────────────┐
+   pokebinder  ahoyapp   poke-battles  valkyrie      (each its own compose project)
+   └──────────┴────┬─────┴──────┘
+           network │ db
+        core: PostgreSQL 16 (one database + role per app)
 ```
 
-## Services
+| App | Repo | URL | Legacy (IP) route |
+|---|---|---|---|
+| `pokebinder` | `emiliosku/pokedex` | https://pokebinder.143-47-38-215.sslip.io | `/api/*`, `/health` |
+| `ahoyapp` | `emiliosku/AhoyApp` | https://ahoy.143-47-38-215.sslip.io | `/ahoy/*` |
+| `poke-battles` | `emiliosku/poke-battles` | https://battles.143-47-38-215.sslip.io | `/poke-battles/*` |
+| `valkyrie` | `emiliosku/valkyrie` (`feature/mom-ai-author`) | https://valkyrie.143-47-38-215.sslip.io (basic auth) | `/valkyrie/*` |
 
-| Service | Stack | Port | Database |
-|---------|-------|------|---------|
-| `caddy` | Caddy 2 | 443, 80 | N/A |
-| `postgres` | PostgreSQL 16 | 5432 (internal) | 3 databases |
-| `pokebinder` | Ktor (JVM) | 8081 (internal) | `pokebinder` PG |
-| `ahoyapp` | Ktor (JVM) | 8080 (internal) | `ahoyapp` PG |
-| `poke-battles-api` | FastAPI (Python) | 8000 (internal) | `poke_battles` PG |
-| `poke-battles-web` | React/Vite + nginx | 80 (internal) | N/A |
-| `poke-battles-showdown` | Node.js | 8000 (internal) | N/A |
-| `poke-battles-showdown-client` | Showdown web client | 8000 (internal) | N/A |
+[sslip.io](https://sslip.io) resolves `<anything>.143-47-38-215.sslip.io` to the
+server IP, so no DNS setup is needed. To move to a real domain, point a wildcard
+record at the IP and change `BASE_DOMAIN` in `infra.conf`.
 
-Only Caddy ports 443 and 80 are externally accessible. All backend ports are isolated on Docker networks.
+## Layout
 
-## Quick Start
+```
+infra.conf                 host settings (BASE_DOMAIN, registry, backup retention)
+bin/infra                  the CLI — run `bin/infra help`
+core/compose.yml           Caddy + PostgreSQL; creates the `edge` and `db` networks
+core/Caddyfile             imports apps/*/site.caddy and apps/*/legacy.caddy
+core/certs/                self-signed cert for the legacy IP site (key is gitignored)
+apps/<app>/app.conf        HOST, DB, DATA_DIRS, HEALTH_PATH, IMAGES (service=repository)
+apps/<app>/compose.yml     the app's services; images come from ${IMAGE_<SERVICE>}
+apps/<app>/site.caddy      <host>.{$BASE_DOMAIN} { ... }
+apps/<app>/legacy.caddy    optional path routes on the bare IP for old clients
+apps/<app>/secrets.env.example
+templates/app/             scaffold used by `infra new`
+.github/workflows/deploy.yml   reusable deploy job called by every app repo
 
-1. **Prerequisites**: Docker + Compose plugin installed, env files configured
+secrets/<app>.env  secrets/core.env  secrets/caddy.env  secrets/backup-key.txt   (gitignored)
+state/<app>.lock   state/history/<app>/*.lock                                    (pinned digests)
+backups/           data/<app>/                                                   (gitignored)
+```
 
-2. **Configure secrets**:
-   ```bash
-   cp .env.example .env                # edit with real passwords
-   cp secrets/pokebinder.env.example secrets/pokebinder.env
-   cp secrets/ahoyapp.env.example secrets/ahoyapp.env
-   cp secrets/poke-battles.env.example secrets/poke-battles.env
-   # Fill in all secrets/ .env files with real values
-   ```
-
-3. **Copy TLS certificates**:
-   ```bash
-   mkdir -p caddy/certs
-   cp /etc/caddy/pokebinder.crt caddy/certs/
-   cp /etc/caddy/pokebinder.key caddy/certs/
-   chmod 640 caddy/certs/pokebinder.key
-   ```
-
-4. **Start the stack**:
-   ```bash
-   docker compose up -d
-   ```
-
-5. **Verify**:
-   ```bash
-   docker compose ps
-   curl -sk https://143.47.38.215/health
-   curl -sk https://143.47.38.215/ahoy/health
-   curl -sk https://143.47.38.215/poke-battles/health
-   curl -sk https://143.47.38.215/poke-battles/
-   ```
-
-## Adding a New Backend
-
-Use the registration script:
+## Everyday commands
 
 ```bash
-./scripts/register-backend.sh --name myapi --port 9000 --route /myapi --pg-db myapi
+bin/infra status                 # every project, container health, HTTPS check per app
+bin/infra deploy pokebinder      # pull :latest, pin its digest, start, wait healthy
+bin/infra rollback pokebinder    # back to the previous pinned digests
+bin/infra logs poke-battles -f --tail 100
+bin/infra backup                 # nightly via cron; dumps every app DB + DATA_DIRS
+bin/infra restore-drill          # restore the latest backup into scratch DBs
 ```
 
-Then follow the printed instructions to add the service block to `docker-compose.yml`, add a Caddy route, create the PG database, and fill in secrets.
+## Add an app
 
-## Redeploying a Backend
+1. Make sure the image is published for `linux/arm64` (e.g. `ghcr.io/emiliosku/myapp`).
+2. On the server:
+   ```bash
+   bin/infra new myapp --image ghcr.io/emiliosku/myapp --port 8080 --db --health /health
+   ```
+   This writes `apps/myapp/`, creates the `myapp` database/role (password in
+   `secrets/myapp.env` as `DB_PASSWORD`, `DATABASE_URL` wired in compose),
+   deploys it and reloads Caddy. It is live at `https://myapp.<BASE_DOMAIN>`.
+3. Edit `apps/myapp/compose.yml` (env vars, healthcheck, `mem_limit`) and
+   `secrets/myapp.env`, then `bin/infra deploy myapp`.
+4. Commit `apps/myapp/` and push.
+5. In the app repo, add the `SSH_HOST` / `SSH_USER` / `SSH_KEY` secrets and a
+   deploy job that calls the reusable workflow (see `.github/workflows/deploy.yml`).
+
+Rules: compose service names must start with the app name (they share
+networks with every other app), never publish host ports (Caddy is the only
+entry point), and give every service a healthcheck (`deploy` waits for it and
+rolls back if it fails).
+
+## Remove an app
 
 ```bash
-# Rebuild and restart a single service
-./scripts/redeploy.sh pokebinder
-./scripts/redeploy.sh ahoyapp --no-tests
-./scripts/redeploy.sh poke-battles-api
+bin/infra down myapp             # stop it, keep everything
+bin/infra remove myapp           # final backup → stop → drop volumes, DB, data/myapp, apps/myapp
+git commit -am "remove myapp"
 ```
+
+The final backup stays in `backups/removed-myapp-<timestamp>/`.
+
+## Deploys from CI
+
+App repos build arm64 images, push them to GHCR, and call the reusable
+workflow with the **digests**:
+
+```yaml
+deploy:
+  needs: [build]
+  if: github.event_name != 'pull_request'
+  uses: emiliosku/oci-infra/.github/workflows/deploy.yml@main
+  with:
+    app: poke-battles
+    images: >-
+      poke-battles-api=${{ needs.api.outputs.digest }}
+      poke-battles-web=${{ needs.web.outputs.digest }}
+  secrets: inherit
+```
+
+The `ci-deploy` key in `~/.ssh/authorized_keys` is restricted to the CLI:
+
+```
+command="/home/ubuntu/oci-infra/bin/infra ci-hook",restrict ssh-ed25519 AAAA... ci-deploy@oci-infra
+```
+
+so CI can only run `deploy <app> <service>=sha256:<digest>...` and `status`.
+Services not listed in a deploy keep their current pin. Deploys are serialized
+with a lock, take a pre-deploy backup (last 5 per app in `backups/predeploy/`),
+and roll back automatically if the app does not become healthy.
 
 ## Backups
 
-```bash
-# Backup all databases
-./scripts/backup.sh
+- `bin/infra cron` installs the nightly backup (03:00) and a weekly image prune.
+- Each run writes `backups/<UTC timestamp>/` with `<app>.sql.gz`,
+  `<app>-data.tar.gz` (for `DATA_DIRS`), `globals.sql.gz` (roles) and checksums.
+- Retention: 14 daily, 8 weekly and 6 monthly (`infra.conf`).
+- If `secrets/backup-key.txt` holds an [age](https://age-encryption.org)
+  recipient, dumps are encrypted. `bin/infra offsite` syncs `backups/` with rclone.
 
-# Verify backup integrity (restore drill)
-./scripts/restore-drill.sh
+## Security
 
-# Sync backups to offsite storage (requires rclone)
-./scripts/offsite-backup.sh
-```
+- Only 22 and 443 are open in the OCI security list. Port 80 is closed, so
+  Caddy gets certificates through TLS-ALPN on 443.
+- Apps never publish ports; PostgreSQL is only on the `db` network.
+- `secrets/`, `state/`, `backups/`, `data/` and the TLS key are never committed.
 
-## Directory Structure
+## History
 
-```
-oci-infra/
-+-- docker-compose.yml      # Main compose file
-+-- .env                     # PostgreSQL passwords (gitignored)
-+-- caddy/
-|   +-- Caddyfile            # Reverse proxy routes
-|   +-- certs/               # TLS cert + key (gitignored)
-+-- postgres/
-|   +-- init-dbs.sh          # Creates PG users + databases on first init
-+-- scripts/
-|   +-- backup.sh             # Database backup (pg_dump + gzip + age)
-|   +-- restore-drill.sh     # Verify backup by restoring to temp DB
-|   +-- offsite-backup.sh    # rclone sync to offsite storage
-|   +-- deploy-stack.sh      # Initial deployment (installs Docker, migrates data)
-|   +-- pull-and-restart.sh  # Pull all images & restart full stack
-|   +-- redeploy.sh          # Rebuild + redeploy a single backend
-|   +-- register-backend.sh  # Add a new backend to the stack
-+-- secrets/                  # Per-backend .env files (gitignored)
-|   +-- pokebinder.env
-|   +-- ahoyapp.env
-|   +-- poke-battles.env
-+-- backups/                  # Database dumps (gitignored)
-```
-
-## Networks
-
-- **proxy**: Caddy ↔ backend containers (for routing external traffic)
-- **backend**: Backend containers ↔ PostgreSQL (for database access)
-
-Backend containers are on both networks. PostgreSQL is only on the `backend` network (not accessible from Caddy or externally).
-
-## Migration from Bare-Metal
-
-See `scripts/deploy-stack.sh` for the automated migration script that:
-1. Installs Docker + Compose
-2. Stops old systemd services
-3. Exports PokeBinder PostgreSQL data
-4. Exports AhoyApp H2 data
-5. Creates env files from production secrets
-6. Starts the Docker Compose stack
-7. Verifies service health
-
-## Firewall
-
-Only these ports should be open externally:
-- **22** — SSH
-- **443** — HTTPS (Caddy)
-- **80** — HTTP (redirects to HTTPS via Caddy)
-
-Backend ports (8080, 8081, 8000) are internal to Docker networks only.
-
-## Migration Notes (2026-06-17)
-
-### What Changed in Each Repo
-
-**`emiliosku/oci-infra`** (new repo):
-- `docker-compose.yml` — services for caddy, postgres, pokebinder, ahoyapp, poke-battles API/web/showdown/showdown-client
-- `caddy/Caddyfile` — routes for all 3 backends
-- `postgres/init-dbs.sh` — creates 3 PG users + databases on first init
-- `secrets/*.env` — per-backend environment configs
-- `.env` — PostgreSQL passwords
-- `caddy/certs/` — TLS cert + key copied from `/etc/caddy/`
-- `scripts/` — backup, restore-drill, deploy-stack, redeploy, register-backend
-
-**`emiliosku/pokedex`** (backend/Dockerfile):
-- Replaced old multi-stage Gradle build with a simple JRE runtime image
-- Expects pre-built JAR from `./gradlew :backend:shadowJar` on host
-- Eclipse Temurin 21 JRE on Alpine, curl for healthchecks, non-root user
-
-**`emiliosku/AhoyApp`** (backend/Dockerfile + backend/build.gradle.kts):
-- New Dockerfile: JRE runtime image similar to PokeBinder's approach
-- Added `flyway-database-postgresql:10.20.0` dependency (required for Flyway 10.x with PostgreSQL)
-
-### H2 -> PostgreSQL Migration (AhoyApp)
-
-AhoyApp's H2 is already running in `MODE=PostgreSQL` compatibility mode, so the switch is straightforward:
-1. Set `USE_H2=false` in `secrets/ahoyapp.env`
-2. Set `DATABASE_URL=jdbc:postgresql://postgres:5432/ahoyapp`
-3. Flyway will run migrations automatically on first start against PostgreSQL
-4. H2 data (52KB) can start fresh or be exported/imported
-
-### Environment Variable Mapping
-
-| Old (systemd) | New (Docker) | Notes |
-|---|---|---|
-| `/etc/pokebinder/environment` | `secrets/pokebinder.env` | Same KB_* vars, DB URL changed from `localhost` to `postgres` |
-| `/etc/ahoyapp/environment` | `secrets/ahoyapp.env` | Added `USE_H2=false`, `DATABASE_URL` pointing to PostgreSQL |
-| Native Caddy `/etc/caddy/Caddyfile` | `caddy/Caddyfile` | Same routes, now referencing container hostnames instead of `localhost` |
-
-### Known Gotchas
-
-- The poke-battles frontend is served by `poke-battles-web` at `/poke-battles/`; API, WebSocket, and Showdown client routes remain separate Caddy handles.
-- Ports 8080, 8081, and 11434 (Ollama) should be closed from iptables after Docker migration. Only 22, 80, 443 need to be open.
-- The TLS private key was mode 644; tightened to 640 for defense-in-depth.
+- 2026-06: bare-metal systemd services migrated to one Docker Compose stack.
+- 2026-12: split into per-app compose projects + `bin/infra`; subdomains on
+  sslip.io; digest-pinned deploys with rollback; restricted CI key.

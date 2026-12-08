@@ -1,0 +1,60 @@
+# Core project: reverse proxy + shared PostgreSQL. Owns the `edge` and `db`
+# networks that every app project joins. Managed with `bin/infra up core`.
+name: core
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: [secrets/caddy.env]
+    environment:
+      BASE_DOMAIN: ${BASE_DOMAIN}
+      PUBLIC_IP: ${PUBLIC_IP}
+    ports:
+      - "443:443"
+      - "443:443/udp"
+      - "80:80"
+    volumes:
+      - ./core/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./core/certs:/etc/caddy/certs:ro
+      - ./apps:/etc/caddy/apps:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    mem_limit: 256m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: [secrets/core.env]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [db]
+    mem_limit: 1g
+    shm_size: 256m
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  # Created by the original single-project stack; kept so no data moves.
+  pgdata: { external: true, name: oci-infra_pgdata }
+  caddy_data: { external: true, name: oci-infra_caddy_data }
+  caddy_config: { external: true, name: oci-infra_caddy_config }
+
+networks:
+  edge: { name: edge }
+  db: { name: db }
