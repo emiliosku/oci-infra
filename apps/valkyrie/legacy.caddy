@@ -1,0 +1,10 @@
+handle /valkyrie {
+	redir * /valkyrie/ 308
+}
+handle /valkyrie/* {
+	basic_auth {
+		valkyrie {$VALKYRIE_BASIC_AUTH_HASH}
+	}
+	uri strip_prefix /valkyrie
+	reverse_proxy valkyrie-mom-ai-author:3000
+}

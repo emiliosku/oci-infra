@@ -1,0 +1,3 @@
+pokebinder.{$BASE_DOMAIN} {
+	reverse_proxy pokebinder:8081
+}

@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# Backup dirs and lock files are timestamp-named, so `ls | sort` is safe here.
+# shellcheck disable=SC2012
+# infra — manage the apps hosted on this machine.
+#
+# Every app lives in apps/<app>/ and runs as its own compose project, so
+# deploying, stopping or removing one never touches another. The `core`
+# project (Caddy + PostgreSQL) owns the shared `edge` and `db` networks.
+#
+# Run `infra help` for the command list.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+APPS="$ROOT/apps"
+SECRETS="$ROOT/secrets"
+STATE="$ROOT/state"
+BACKUPS="$ROOT/backups"
+DATA="$ROOT/data"
+
+# shellcheck source-path=SCRIPTDIR/..
+# shellcheck source=infra.conf
+source "$ROOT/infra.conf"
+
+if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' N=$'\e[0m'; else G='' Y='' R='' N=''; fi
+info() { echo "${G}[infra]${N} $*"; }
+warn() { echo "${Y}[infra]${N} $*" >&2; }
+die()  { echo "${R}[infra]${N} $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: infra <command> [args]
+
+Apps
+  status                      every project, container health and public URL check
+  new <app> --image <repo> --port <n> [--db] [--host <sub>] [--health <path>]
+                              scaffold apps/<app>, create its DB + secrets, deploy it
+  deploy <app> [svc=sha256:<digest> ...]
+                              pin images by digest (unlisted services: pull :latest),
+                              start, wait for healthy; roll back automatically on failure
+  rollback <app>              return to the previously deployed digests
+  up <app|core>               start a project with its current pins (no pull)
+  down <app|core>             stop a project, keep its data
+  remove <app> [--yes]        final backup, stop, drop DB/volumes/data, delete apps/<app>
+  logs <app|core> [args]      docker compose logs (e.g. -f --tail 100)
+  compose <app|core> <args>   run any docker compose command against a project
+
+Data
+  db create <app>             create the app's role + database (idempotent)
+  db drop <app> [--yes]       drop the app's database and role
+  db psql <app>               psql shell as the app's database
+  backup [app ...]            dump databases + data dirs (all apps when none given)
+  restore-drill [backup-dir]  restore every dump of a backup into a scratch DB
+  offsite                     rclone backups/ to remote $OFFSITE_REMOTE (default "offsite")
+
+Host
+  reload                      validate and reload Caddy
+  prune                       remove images unused for 3+ days and build cache
+  cron                        install the nightly backup + weekly prune crontab
+  ci-hook                     forced command for the CI deploy key (see README)
+EOF
+}
+
+valid_name() { [[ $1 =~ ^[a-z][a-z0-9-]{0,30}$ ]]; }
+need_app() {
+  [[ -n ${1:-} ]] || die "missing app name"
+  [[ $1 == core ]] && return 0
+  valid_name "$1" || die "invalid app name: $1"
+  [[ -f $APPS/$1/app.conf ]] || die "unknown app: $1 (no apps/$1/app.conf)"
+}
+list_apps() { local d; for d in "$APPS"/*/app.conf; do [[ -e $d ]] && basename "$(dirname "$d")"; done; }
+
+# Loads app.conf into HOST DB DATA_DIRS HEALTH_PATH HEALTH_OK IMAGES.
+load_app() {
+  HOST='' DB='' DATA_DIRS='' HEALTH_PATH='/' HEALTH_OK='200' IMAGES=''
+  # shellcheck disable=SC1090
+  source "$APPS/$1/app.conf"
+}
+
+# Compose service name -> lock variable, e.g. poke-battles-api -> IMAGE_POKE_BATTLES_API
+image_var() { local v=${1^^}; echo "IMAGE_${v//-/_}"; }
+image_repo() { local pair; for pair in $IMAGES; do [[ ${pair%%=*} == "$1" ]] && { echo "${pair#*=}"; return; }; done; return 1; }
+
+dc() {
+  local p=$1; shift
+  local args=(--project-directory "$ROOT" --env-file "$ROOT/infra.conf")
+  if [[ $p == core ]]; then
+    args+=(-p core -f "$ROOT/core/compose.yml")
+  else
+    args+=(-p "$p" -f "$APPS/$p/compose.yml")
+    [[ -f $SECRETS/$p.env ]] && args+=(--env-file "$SECRETS/$p.env")
+    [[ -f $STATE/$p.lock ]] && args+=(--env-file "$STATE/$p.lock")
+  fi
+  docker compose "${args[@]}" "$@"
+}
+
+psql_su() { dc core exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
+
+caddy_reload() {
+  dc core exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null \
+    || die "Caddy config is invalid; not reloading (run: infra compose core exec caddy caddy validate --config /etc/caddy/Caddyfile)"
+  dc core exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+  info "caddy reloaded"
+}
+
+secret_get() { [[ -f $SECRETS/$1.env ]] && sed -n "s/^$2=//p" "$SECRETS/$1.env" | tail -1; }
+
+# ---------------------------------------------------------------- database
+cmd_db() {
+  local sub=${1:-}; shift || true
+  local app=${1:-}; need_app "$app"; load_app "$app"
+  [[ -n $DB ]] || die "$app has no DB in apps/$app/app.conf"
+  case $sub in
+    create)
+      local pw; pw=$(secret_get "$app" DB_PASSWORD)
+      if [[ -z $pw ]]; then
+        pw=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32)
+        touch "$SECRETS/$app.env"; chmod 600 "$SECRETS/$app.env"
+        echo "DB_PASSWORD=$pw" >>"$SECRETS/$app.env"
+        info "generated DB_PASSWORD in secrets/$app.env"
+      fi
+      psql_su -q -v role="$DB" -v pw="$pw" -v db="$DB" <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'role', :'pw')
+  WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'role')
+  WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db') \gexec
+\c :db
+CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA public;
+SQL
+      info "database $DB ready (role $DB)" ;;
+    drop)
+      [[ ${2:-} == --yes ]] || { read -r -p "Drop database $DB and role $DB? Type the app name to confirm: " c; [[ $c == "$app" ]] || die aborted; }
+      psql_su -q -v role="$DB" -v db="$DB" <<'SQL'
+SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'db') \gexec
+SELECT format('DROP ROLE IF EXISTS %I', :'role') \gexec
+SQL
+      info "dropped database + role $DB" ;;
+    psql) dc core exec postgres psql -U postgres -d "$DB" ;;
+    *) die "usage: infra db create|drop|psql <app>" ;;
+  esac
+}
+
+# ---------------------------------------------------------------- backups
+backup_app() {  # backup_app <app> <dest-dir>
+  local app=$1 dest=$2 d
+  load_app "$app"
+  if [[ -n $DB ]]; then
+    dc core exec -T postgres pg_dump -U postgres -d "$DB" | gzip >"$dest/$app.sql.gz"
+    info "  $app: $DB -> $(du -h "$dest/$app.sql.gz" | cut -f1)"
+  fi
+  if [[ -n $DATA_DIRS ]]; then
+    for d in $DATA_DIRS; do [[ -d $DATA/$app/$d ]] || warn "  $app: data/$app/$d missing"; done
+    # Read through a container: data dirs may be owned by container uids.
+    # shellcheck disable=SC2086
+    docker run --rm -v "$DATA/$app:/d:ro" busybox tar -C /d -czf - $DATA_DIRS >"$dest/$app-data.tar.gz"
+    info "  $app: data ($DATA_DIRS) -> $(du -h "$dest/$app-data.tar.gz" | cut -f1)"
+  fi
+}
+
+encrypt_and_sum() {
+  local dest=$1 f key="$SECRETS/backup-key.txt"
+  if [[ -f $key ]]; then
+    command -v age >/dev/null || die "secrets/backup-key.txt exists but age is not installed"
+    for f in "$dest"/*.gz; do [[ -e $f ]] || continue; age -r "$(head -1 "$key")" -o "$f.age" "$f" && rm "$f"; done
+  fi
+  (cd "$dest" && sha256sum -- * >checksums.sha256)
+}
+
+retention() {
+  local -a all; local -A keep=() wk=() mo=(); local d day w m nd=0 nw=0 nm=0
+  mapfile -t all < <(cd "$BACKUPS" && ls -d [0-9]*_[0-9]* 2>/dev/null | sort -r)
+  for d in "${all[@]}"; do
+    day=${d%%_*}; w=$(date -d "$day" +%G-%V); m=${day:0:6}
+    if (( nd < BACKUP_KEEP_DAILY )); then keep[$d]=1; nd=$((nd + 1)); fi
+    if [[ -z ${wk[$w]:-} ]] && (( nw < BACKUP_KEEP_WEEKLY )); then wk[$w]=1; keep[$d]=1; nw=$((nw + 1)); fi
+    if [[ -z ${mo[$m]:-} ]] && (( nm < BACKUP_KEEP_MONTHLY )); then mo[$m]=1; keep[$d]=1; nm=$((nm + 1)); fi
+  done
+  for d in "${all[@]}"; do [[ -n ${keep[$d]:-} ]] || { rm -rf "${BACKUPS:?}/$d"; info "retention: removed $d"; }; done
+}
+
+cmd_backup() {
+  local -a apps=("$@") ; local full=false
+  (( ${#apps[@]} )) || { mapfile -t apps < <(list_apps); full=true; }
+  local dest; dest="$BACKUPS/$(date -u +%Y%m%d_%H%M%S)"
+  mkdir -p "$dest"
+  info "backup -> $dest"
+  local a; for a in "${apps[@]}"; do need_app "$a"; backup_app "$a" "$dest"; done
+  $full && dc core exec -T postgres pg_dumpall -U postgres --globals-only | gzip >"$dest/globals.sql.gz"
+  encrypt_and_sum "$dest"
+  $full && retention
+  info "backup complete"
+}
+
+predeploy_backup() {  # keeps the last 5 per app in backups/predeploy/<app>/
+  local app=$1; load_app "$app"
+  [[ -n $DB || -n $DATA_DIRS ]] || return 0
+  local dest; dest="$BACKUPS/predeploy/$app/$(date -u +%Y%m%d_%H%M%S)"
+  mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
+  # shellcheck disable=SC2012
+  ls -1d "$BACKUPS/predeploy/$app"/* | sort -r | tail -n +6 | xargs -r rm -rf
+}
+
+cmd_restore_drill() {
+  local dir=${1:-}
+  [[ -n $dir ]] || dir=$(cd "$BACKUPS" && ls -d [0-9]*_[0-9]* | sort | tail -1)
+  [[ -d $BACKUPS/$dir ]] || die "no backup dir $dir"
+  info "restore drill: $dir"
+  (cd "$BACKUPS/$dir" && sha256sum -c --quiet checksums.sha256) || die "checksum mismatch"
+  local f name drill tables
+  for f in "$BACKUPS/$dir"/*.sql.gz "$BACKUPS/$dir"/*.sql.gz.age; do
+    [[ -e $f ]] || continue
+    name=$(basename "$f"); name=${name%%.*}; [[ $name == globals ]] && continue
+    drill="drill_${name//-/_}"
+    psql_su -q -c "DROP DATABASE IF EXISTS \"$drill\"" -c "CREATE DATABASE \"$drill\""
+    if [[ $f == *.age ]]; then
+      age -d -i "$SECRETS/backup-key.txt" "$f" | gunzip | sed '/^\\restrict/d;/^\\unrestrict/d' | psql_su -q -d "$drill" >/dev/null
+    else
+      gunzip -c "$f" | sed '/^\\restrict/d;/^\\unrestrict/d' | psql_su -q -d "$drill" >/dev/null
+    fi
+    tables=$(psql_su -tAq -d "$drill" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")
+    psql_su -q -c "DROP DATABASE \"$drill\""
+    info "  $name: restored OK ($tables tables)"
+  done
+  info "restore drill passed"
+}
+
+cmd_offsite() {
+  command -v rclone >/dev/null || die "rclone not installed (https://rclone.org/install/)"
+  rclone sync "$BACKUPS" "${OFFSITE_REMOTE:-offsite}:${OFFSITE_PATH:-oci-infra/backups}" \
+    --transfers 4 --checkers 8 --contimeout 60s --timeout 300s --retries 3
+}
+
+# ---------------------------------------------------------------- deploy
+# Resolve the digest-pinned reference of a pulled image.
+pinned_ref() { grep -m1 "^${2}@" <<<"$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1")"; }
+
+cmd_deploy() {
+  local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "use: infra up core"
+  shift; load_app "$app"
+  local -A want=(); local arg svc
+  for arg in "$@"; do
+    [[ $arg =~ ^([a-z0-9-]+)=(sha256:[0-9a-f]{64})$ ]] || die "bad image arg '$arg' (want svc=sha256:<64 hex>)"
+    svc=${BASH_REMATCH[1]}; image_repo "$svc" >/dev/null || die "$app has no service '$svc' in IMAGES"
+    want[$svc]=${BASH_REMATCH[2]}
+  done
+
+  mkdir -p "$STATE/history/$app"
+  local lock="$STATE/$app.lock" new="$STATE/$app.lock.new" pair repo var ref
+  : >"$new"
+  for pair in $IMAGES; do
+    svc=${pair%%=*}; repo=${pair#*=}; var=$(image_var "$svc")
+    if [[ -n ${want[$svc]:-} ]]; then
+      ref="$repo@${want[$svc]}"
+      docker pull -q --platform "$PLATFORM" "$ref" >/dev/null
+    elif (( $# )) && [[ -f $lock ]] && grep -q "^$var=" "$lock"; then
+      ref=$(sed -n "s/^$var=//p" "$lock")   # partial deploy: keep current pin
+    else
+      docker pull -q --platform "$PLATFORM" "$repo:latest" >/dev/null
+      ref=$(pinned_ref "$repo:latest" "$repo") || die "could not resolve digest of $repo:latest"
+    fi
+    echo "$var=$ref" >>"$new"
+    info "$svc -> ${ref#*@}"
+  done
+
+  if [[ -f $lock ]] && cmp -s "$lock" "$new"; then
+    rm "$new"; info "$app already runs these images; ensuring it is up"
+    dc "$app" up -d --wait --wait-timeout 300
+    return
+  fi
+
+  predeploy_backup "$app"
+  [[ -f $lock ]] && cp "$lock" "$STATE/history/$app/$(date -u +%Y%m%d_%H%M%S).lock"
+  mv "$new" "$lock"
+  if dc "$app" up -d --remove-orphans --wait --wait-timeout 300; then
+    info "$app deployed and healthy"
+    caddy_reload >/dev/null 2>&1 || warn "caddy reload failed (is core up?)"
+  else
+    warn "$app did not become healthy"
+    dc "$app" ps -a >&2 || true
+    rollback_to_previous "$app" || true
+    die "deploy of $app failed"
+  fi
+}
+
+rollback_to_previous() {
+  local app=$1 prev
+  prev=$(ls -1 "$STATE/history/$app"/*.lock 2>/dev/null | sort | tail -1) || true
+  [[ -n $prev ]] || { warn "no previous deploy of $app to roll back to"; return 1; }
+  warn "rolling $app back to $(basename "$prev" .lock)"
+  mv "$prev" "$STATE/$app.lock"
+  while read -r line; do docker pull -q --platform "$PLATFORM" "${line#*=}" >/dev/null; done <"$STATE/$app.lock"
+  dc "$app" up -d --remove-orphans --wait --wait-timeout 300
+}
+
+cmd_rollback() {
+  local app=${1:-}; need_app "$app"
+  rollback_to_previous "$app" && info "$app rolled back"
+}
+
+# ---------------------------------------------------------------- lifecycle
+cmd_new() {
+  local app=${1:-}; shift || true
+  valid_name "${app:-}" || die "usage: infra new <app> --image <repo> --port <n> [--db] [--host <sub>] [--health <path>]"
+  [[ $app != core && ! -e $APPS/$app ]] || die "apps/$app already exists"
+  local image='' port='' db='' host=$app health=/
+  while (( $# )); do
+    case $1 in
+      --image) image=$2; shift 2 ;; --port) port=$2; shift 2 ;;
+      --db) db=${app//-/_}; shift ;; --host) host=$2; shift 2 ;;
+      --health) health=$2; shift 2 ;; *) die "unknown option $1" ;;
+    esac
+  done
+  [[ -n $image && $port =~ ^[0-9]+$ ]] || die "--image and --port are required"
+  image=${image%:latest}
+  valid_name "$host" || die "invalid --host"
+  local h; for h in $(list_apps); do load_app "$h"; [[ $HOST != "$host" ]] || die "host $host is used by $h"; done
+
+  mkdir -p "$APPS/$app"
+  local f out
+  for f in "$ROOT"/templates/app/*; do
+    out="$APPS/$app/$(basename "$f")"
+    sed -e "s|__APP__|$app|g" -e "s|__HOST__|$host|g" -e "s|__DB__|$db|g" -e "s|__PORT__|$port|g" \
+        -e "s|__HEALTH__|$health|g" -e "s|__IMAGE_VAR__|$(image_var "$app")|g" -e "s|__IMAGE__|$image|g" "$f" >"$out"
+    if [[ $out == *.yml ]]; then
+      if [[ -n $db ]]; then sed -i -e '/# @nodb$/d' -e 's/ *# @db$//' "$out"
+      else sed -i -e '/# @db$/d' -e 's/ *# @nodb$//' "$out"; fi
+      sed -i '1,2d' "$out"   # drop the template header
+    fi
+  done
+  install -m 600 /dev/null "$SECRETS/$app.env"
+  grep -v '^#' "$APPS/$app/secrets.env.example" >>"$SECRETS/$app.env" || true
+  [[ -n $db ]] && cmd_db create "$app"
+  info "scaffolded apps/$app (edit compose.yml for env, healthcheck and limits)"
+  cmd_deploy "$app"
+  info "https://$host.$BASE_DOMAIN  — commit apps/$app to git"
+}
+
+cmd_remove() {
+  local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "refusing to remove core"
+  load_app "$app"
+  if [[ ${2:-} != --yes ]]; then
+    read -r -p "Remove $app (containers, volumes, DB ${DB:-none}, data/$app)? A backup is taken first. Type the app name: " c
+    [[ $c == "$app" ]] || die aborted
+  fi
+  local dest; dest="$BACKUPS/removed-$app-$(date -u +%Y%m%d_%H%M%S)"
+  mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
+  info "final backup in $dest"
+  dc "$app" down -v --remove-orphans
+  [[ -n $DB ]] && cmd_db drop "$app" --yes
+  [[ -d $DATA/$app ]] && docker run --rm -v "$DATA:/d" busybox rm -rf "/d/$app"
+  rm -rf "${APPS:?}/$app" "$SECRETS/$app.env" "$STATE/$app.lock" "$STATE/history/$app" "$BACKUPS/predeploy/$app"
+  caddy_reload
+  info "$app removed — commit the deletion of apps/$app"
+}
+
+# ---------------------------------------------------------------- status
+cmd_status() {
+  local app code
+  printf '%-14s %-44s %s\n' PROJECT CONTAINERS URL
+  for app in core $(list_apps); do
+    local ps; ps=$(dc "$app" ps -a --format '{{.Service}}:{{.State}}{{if .Health}}/{{.Health}}{{end}}' 2>/dev/null | tr '\n' ' ')
+    if [[ $app == core ]]; then printf '%-14s %-44s\n' core "${ps:-<not running>}"; continue; fi
+    load_app "$app"
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+      --resolve "$HOST.$BASE_DOMAIN:443:127.0.0.1" "https://$HOST.$BASE_DOMAIN$HEALTH_PATH" || true)
+    local mark="${R}✗${N}"; [[ " $HEALTH_OK " == *" $code "* ]] && mark="${G}✓${N}"
+    printf '%-14s %-44s %s %s https://%s.%s\n' "$app" "${ps:-<not running>}" "$mark" "$code" "$HOST" "$BASE_DOMAIN"
+  done
+  echo; df -h / | awk 'NR==2 {print "disk: " $3 " used, " $4 " free (" $5 ")"}'
+}
+
+# ---------------------------------------------------------------- host
+cmd_prune() {
+  docker image prune -a -f --filter until=72h
+  docker builder prune -a -f --filter until=72h
+}
+
+cmd_cron() {
+  local self="$ROOT/bin/infra" log="$BACKUPS/cron.log" tmp
+  mkdir -p "$BACKUPS"
+  tmp=$(mktemp)
+  { crontab -l 2>/dev/null | grep -v '# infra:' || true
+    echo "0 3 * * * $self backup >>$log 2>&1 # infra:backup"
+    echo "30 4 * * 0 $self prune >>$log 2>&1 # infra:prune"
+  } >"$tmp"
+  crontab "$tmp"; rm "$tmp"
+  info "crontab installed:"; crontab -l | grep '# infra:'
+}
+
+# Forced command for the CI key in ~/.ssh/authorized_keys:
+#   command="/home/ubuntu/oci-infra/bin/infra ci-hook",restrict ssh-ed25519 AAAA... ci-deploy
+# Accepts only: deploy <app> <svc>=sha256:<digest>...  |  status
+cmd_ci_hook() {
+  local -a words
+  read -r -a words <<<"${SSH_ORIGINAL_COMMAND:-}"
+  case ${words[0]:-} in
+    deploy)
+      local app=${words[1]:-}
+      valid_name "$app" && [[ -f $APPS/$app/app.conf ]] || die "ci-hook: unknown app '$app'"
+      (( ${#words[@]} >= 3 )) || die "ci-hook: deploy needs at least one svc=sha256:<digest>"
+      local w; for w in "${words[@]:2}"; do [[ $w =~ ^[a-z0-9-]+=sha256:[0-9a-f]{64}$ ]] || die "ci-hook: bad arg '$w'"; done
+      # One deploy at a time on this host.
+      exec 9>"$STATE/.deploy.lock"; flock -w 600 9 || die "ci-hook: timed out waiting for another deploy"
+      cmd_deploy "${words[@]:1}" ;;
+    status) cmd_status ;;
+    *) die "ci-hook: only 'deploy <app> <svc>=sha256:<digest>...' and 'status' are allowed" ;;
+  esac
+}
+
+main() {
+  mkdir -p "$STATE"
+  local cmd=${1:-help}; shift || true
+  case $cmd in
+    status) cmd_status ;;
+    new) cmd_new "$@" ;;
+    deploy) cmd_deploy "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    up) need_app "${1:-}"; dc "$1" up -d --wait --wait-timeout 300 ;;
+    down) need_app "${1:-}"; dc "$1" down ;;
+    remove) cmd_remove "$@" ;;
+    logs) need_app "${1:-}"; dc "$1" logs "${@:2}" ;;
+    compose) need_app "${1:-}"; dc "$1" "${@:2}" ;;
+    db) cmd_db "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore-drill) cmd_restore_drill "$@" ;;
+    offsite) cmd_offsite ;;
+    reload) caddy_reload ;;
+    prune) cmd_prune ;;
+    cron) cmd_cron ;;
+    ci-hook) cmd_ci_hook ;;
+    help|-h|--help) usage ;;
+    *) usage >&2; exit 1 ;;
+  esac
+}
+
+main "$@"

@@ -1,0 +1,3 @@
+ahoy.{$BASE_DOMAIN} {
+	reverse_proxy ahoyapp:8080
+}

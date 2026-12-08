@@ -1,0 +1,27 @@
+# Scaffold for `infra new`. Lines tagged @db are kept only for apps with a
+# database, lines tagged @nodb only for apps without one.
+name: __APP__
+
+services:
+  # Service names share the `edge`/`db` networks with every other app, so they
+  # must be unique host-wide: always prefix them with the app name.
+  __APP__:
+    image: ${__IMAGE_VAR__:-__IMAGE__:latest}
+    restart: unless-stopped
+    env_file: [secrets/__APP__.env]
+    environment:                                                           # @db
+      DATABASE_URL: postgresql://__DB__:${DB_PASSWORD}@postgres:5432/__DB__   # @db
+    networks: [edge]                                                       # @nodb
+    networks: [edge, db]                                                   # @db
+    mem_limit: 512m
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    # Add a healthcheck: `infra deploy` waits for it and rolls back on failure.
+    # healthcheck:
+    #   test: ["CMD", "wget", "-qO-", "http://127.0.0.1:__PORT____HEALTH__"]
+    #   interval: 30s
+    #   timeout: 5s
+    #   retries: 3
+
+networks:
+  edge: { external: true }
+  db: { external: true }                                                   # @db

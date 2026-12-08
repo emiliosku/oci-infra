@@ -1,0 +1,62 @@
+# Reusable deploy job for every app hosted on the OCI box.
+#
+# Usage from an app repo (after its build jobs export image digests):
+#
+#   deploy:
+#     needs: [build]
+#     if: github.event_name != 'pull_request'
+#     uses: emiliosku/oci-infra/.github/workflows/deploy.yml@main
+#     with:
+#       app: pokebinder
+#       images: pokebinder=${{ needs.build.outputs.digest }}
+#     secrets: inherit
+#
+# Required repo secrets: SSH_HOST, SSH_USER, SSH_KEY (the restricted ci-deploy
+# key; on the server it can only run `bin/infra ci-hook`).
+name: Deploy to OCI
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: App name (folder under apps/ in oci-infra)
+        required: true
+        type: string
+      images:
+        description: Space-separated <compose-service>=sha256:<digest> pairs
+        required: true
+        type: string
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.app }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: oci-deploy-${{ inputs.app }}
+      cancel-in-progress: false
+    steps:
+      - name: Deploy by digest over the restricted SSH key
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          APP: ${{ inputs.app }}
+          IMAGES: ${{ inputs.images }}
+        run: |
+          set -euo pipefail
+          [[ $APP =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::bad app name"; exit 1; }
+          for pair in $IMAGES; do
+            [[ $pair =~ ^[a-z0-9-]+=sha256:[0-9a-f]{64}$ ]] || { echo "::error::bad image pair '$pair' (missing digest?)"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 \
+            "$SSH_USER@$SSH_HOST" "deploy $APP $IMAGES"
+
+      - name: Show host status
+        if: always()
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" status || true

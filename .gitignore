@@ -1,16 +1,11 @@
-# Secrets — never commit actual .env files
-secrets/*.env
-.env
-
-# TLS private keys (certs are OK to commit)
-caddy/certs/*.key
-
-# Data directories
+# Runtime state: secrets, pinned image digests, backups, app data
+secrets/*
+!secrets/.gitignore
+!secrets/*.example
+state/
 backups/
 data/
-caddy/data/
-caddy/config/
+core/certs/*.key
 
-# OS files
 .DS_Store
 *.swp
