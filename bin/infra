@@ -125,17 +125,21 @@ cmd_db() {
   [[ -n $DB ]] || die "$app has no DB in apps/$app/app.conf"
   case $sub in
     create)
-      local pw; pw=$(secret_get "$app" DB_PASSWORD)
+      local pw exists; pw=$(secret_get "$app" DB_PASSWORD)
+      exists=$(psql_su -tAq -v role="$DB" <<<"SELECT 1 FROM pg_roles WHERE rolname = :'role'")
       if [[ -z $pw ]]; then
+        # Never invent a password for a role that already exists: the app
+        # would keep using the old one and lose its database.
+        [[ -z $exists ]] || die "role $DB exists but secrets/$app.env has no DB_PASSWORD; add the role's current password there"
         pw=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 32)
         touch "$SECRETS/$app.env"; chmod 600 "$SECRETS/$app.env"
         echo "DB_PASSWORD=$pw" >>"$SECRETS/$app.env"
         info "generated DB_PASSWORD in secrets/$app.env"
       fi
+      # Creates the role, or sets an existing role's password to DB_PASSWORD.
       psql_su -q -v role="$DB" -v pw="$pw" -v db="$DB" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'role', :'pw')
   WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
--- An existing role always gets the password stored in secrets/<app>.env.
 SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'role', :'pw') \gexec
 SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'role')
   WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db') \gexec
