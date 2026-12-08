@@ -96,9 +96,11 @@ dc() {
 psql_su() { dc core exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 
 caddy_reload() {
-  dc core exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null \
-    || die "Caddy config is invalid; not reloading (run: infra compose core exec caddy caddy validate --config /etc/caddy/Caddyfile)"
-  dc core exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+  local out
+  out=$(dc core exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+    || { echo "$out" | grep -v '"level":"info"' >&2; die "Caddy config is invalid; not reloading"; }
+  out=$(dc core exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+    || { echo "$out" >&2; die "caddy reload failed"; }
   info "caddy reloaded"
 }
 
