@@ -7,5 +7,11 @@ backups/
 data/
 core/certs/*.key
 
+# Leftovers of the pre-2026-12 single-project layout, should any reappear
+.env
+caddy/certs/*.key
+caddy/data/
+caddy/config/
+
 .DS_Store
 *.swp
