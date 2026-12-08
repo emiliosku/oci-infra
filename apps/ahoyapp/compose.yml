@@ -5,6 +5,12 @@ services:
     image: ${IMAGE_AHOYAPP:-ghcr.io/emiliosku/ahoyapp-backend:latest}
     restart: unless-stopped
     env_file: [secrets/ahoyapp.env]
+    environment:
+      UPLOAD_PATH: /var/lib/ahoyapp/uploads
+    # Photos are referenced by URL from the DB: they must outlive the container.
+    # Owned by the image's ahoyapp user (uid 100, gid 101).
+    volumes:
+      - ./data/ahoyapp/uploads:/var/lib/ahoyapp/uploads
     entrypoint: ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-jar", "app.jar"]
     networks: [edge, db]
     mem_limit: 2g
