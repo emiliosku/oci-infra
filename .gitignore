@@ -7,6 +7,7 @@ caddy/certs/*.key
 
 # Data directories
 backups/
+data/
 caddy/data/
 caddy/config/
 

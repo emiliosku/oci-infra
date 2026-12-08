@@ -22,6 +22,11 @@ for DB in pokebinder ahoyapp poke_battles; do
     echo "  -> ${BACKUP_DIR}/${TIMESTAMP}/${DB}.sql.gz ($(du -h "${BACKUP_DIR}/${TIMESTAMP}/${DB}.sql.gz" | cut -f1))"
 done
 
+# Persist Valkyrie annotation decisions separately from PostgreSQL.
+tar -C "${COMPOSE_DIR}/data" -czf \
+    "${BACKUP_DIR}/${TIMESTAMP}/mom-ai-author-data.tar.gz" \
+    mom-ai-author
+
 # Age encryption (if age key exists)
 AGE_KEY="${COMPOSE_DIR}/secrets/backup-key.txt"
 if [ -f "${AGE_KEY}" ]; then

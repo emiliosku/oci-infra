@@ -13,6 +13,8 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    env_file:
+      - secrets/caddy.env
     ports:
       - "443:443"
       - "80:80"
@@ -28,6 +30,7 @@ services:
       - ahoyapp
       - poke-battles-api
       - poke-battles-web
+      - valkyrie-mom-ai-author
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:2019/config/"]
       interval: 30s
@@ -119,6 +122,26 @@ services:
       timeout: 5s
       retries: 3
 
+  valkyrie-mom-ai-author:
+    image: ghcr.io/emiliosku/valkyrie-mom-ai-author:latest
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      MOM_CONTENT_ROOT: /app/content/MoM
+      MOM_AI_IMPORT_ROOT: /opt/valkyrie-import
+      MOM_AI_DATA_DIR: /var/lib/mom-ai-author
+    volumes:
+      - ./data/valkyrie-import:/opt/valkyrie-import:ro
+      - ./data/mom-ai-author:/var/lib/mom-ai-author
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   poke-battles-showdown-client:
     image: ghcr.io/emiliosku/poke-battles-showdown-client:latest
     restart: unless-stopped
@@ -135,6 +158,8 @@ services:
 
   poke-battles-showdown:
     image: ghcr.io/emiliosku/poke-battles-showdown:latest
+    ports:
+      - "8000:8000"
     restart: unless-stopped
     volumes:
       - showdown-data:/opt/showdown
