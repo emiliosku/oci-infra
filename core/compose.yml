@@ -9,6 +9,9 @@ x-logging: &logging
 services:
   caddy:
     image: caddy:2
+    # Read the Caddyfile through a directory mount: a single-file bind mount
+    # pins the old inode, so `git pull` changes never reached the container.
+    command: ["caddy", "run", "--config", "/etc/caddy/core/Caddyfile", "--adapter", "caddyfile"]
     restart: unless-stopped
     env_file: [secrets/caddy.env]
     environment:
@@ -19,7 +22,7 @@ services:
       - "443:443/udp"
       - "80:80"
     volumes:
-      - ./core/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./core:/etc/caddy/core:ro
       - ./apps:/etc/caddy/apps:ro
       - caddy_data:/data
       - caddy_config:/config
