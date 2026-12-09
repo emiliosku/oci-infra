@@ -1,5 +1,7 @@
 hub.{$BASE_DOMAIN} {
-	# Never trust identity headers from the client; only forward_auth sets them.
+	# forward_auth only sends signed-out visitors to the login; the hub itself
+	# asks hub-auth who owns the cookie and ignores identity headers. Strip
+	# them anyway so nothing downstream is tempted to trust them.
 	request_header -X-Auth-Request-User
 	request_header -X-Auth-Request-Email
 
@@ -23,7 +25,6 @@ hub.{$BASE_DOMAIN} {
 	handle {
 		forward_auth hub-auth:4180 {
 			uri /oauth2/auth
-			copy_headers X-Auth-Request-User X-Auth-Request-Email
 			@unauthorized status 401
 			handle_response @unauthorized {
 				redir * /oauth2/sign_in?rd={scheme}://{host}{uri} 302

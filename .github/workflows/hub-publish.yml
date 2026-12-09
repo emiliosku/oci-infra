@@ -44,6 +44,8 @@ env:
 jobs:
   publish:
     name: Publish to hub
+    # A closed PR's builds were just deleted by hub-pr-closed.yml; don't re-add them.
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -76,7 +78,7 @@ jobs:
             gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$APK_ARTIFACT" -D hub-apk
           fi
           for name in $REPORTS; do
-            [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad artifact name '$name'"; exit 1; }
+            [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || { echo "::error::bad artifact name '$name'"; exit 1; }
             gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$name" -D "hub-reports/$name"
           done
 

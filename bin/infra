@@ -305,6 +305,8 @@ cmd_deploy() {
     svc=${BASH_REMATCH[1]}; image_repo "$svc" >/dev/null || die "$app has no service '$svc' in IMAGES"
     want[$svc]=${BASH_REMATCH[2]}; npins=$((npins + 1))
   done
+  # rev= labels the pinned images; with no pins it would label whatever :latest is.
+  [[ -z $rev ]] || (( npins )) || die "rev= needs at least one svc=sha256:<digest>"
 
   mkdir -p "$STATE/history/$app"
   local lock="$STATE/$app.lock" new="$STATE/$app.lock.new" pair repo var ref
@@ -326,6 +328,12 @@ cmd_deploy() {
 
   if [[ -f $lock ]] && cmp -s <(pins "$lock") "$new"; then
     rm "$new"; info "$app already runs these images; ensuring it is up"
+    # Same images built from a newer commit (re-run, config-only change): record it.
+    if [[ -n $rev ]] && ! grep -qx "# rev=$rev" "$lock"; then
+      { pins "$lock"; echo "# rev=$rev"; echo "# deployed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >"$lock.tmp"
+      mv "$lock.tmp" "$lock"
+    fi
+    ensure_data_dirs "$app"   # new DATA_DIRS / CACHE_DIRS in app.conf
     dc "$app" up -d --wait --wait-timeout 300
     return
   fi
