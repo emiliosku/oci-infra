@@ -73,7 +73,7 @@ list_apps() { local d; for d in "$APPS"/*/app.conf; do [[ -e $d ]] && basename "
 
 # Loads app.conf into HOST DB DATA_DIRS HEALTH_PATH HEALTH_OK IMAGES.
 load_app() {
-  HOST='' DB='' DATA_DIRS='' HEALTH_PATH='/' HEALTH_OK='200' IMAGES=''
+  HOST='' DB='' DATA_DIRS='' DATA_OWNER='' HEALTH_PATH='/' HEALTH_OK='200' IMAGES=''
   # shellcheck disable=SC1090
   source "$APPS/$1/app.conf"
 }
@@ -164,6 +164,19 @@ SQL
 }
 
 # ---------------------------------------------------------------- backups
+# Create missing DATA_DIRS (data/ is gitignored), owned by the container user
+# from DATA_OWNER (uid:gid). Docker would otherwise create them root-owned.
+ensure_data_dirs() {
+  local app=$1 d
+  load_app "$app"
+  for d in $DATA_DIRS; do
+    [[ -d $DATA/$app/$d ]] && continue
+    mkdir -p "$DATA/$app"
+    docker run --rm -v "$DATA/$app:/d" busybox sh -c "mkdir -p '/d/$d' && chown '${DATA_OWNER:-0:0}' '/d/$d'"
+    info "created data/$app/$d (owner ${DATA_OWNER:-root})"
+  done
+}
+
 # Backup dirs are 0700: dumps hold user data and may be unencrypted.
 mkbackupdir() { mkdir -p "$1"; chmod 700 "$BACKUPS" "$1"; }
 
@@ -311,6 +324,7 @@ cmd_deploy() {
   fi
 
   PREDEPLOY_DIR=''
+  ensure_data_dirs "$app"
   predeploy_backup "$app"
   [[ -f $lock ]] && cp "$lock" "$STATE/history/$app/$(date -u +%Y%m%d_%H%M%S).lock"
   mv "$new" "$lock"
@@ -493,7 +507,7 @@ main() {
     new) cmd_new "$@" ;;
     deploy) cmd_deploy "$@" ;;
     rollback) cmd_rollback "$@" ;;
-    up) need_app "${1:-}"; dc "$1" up -d --wait --wait-timeout 300 ;;
+    up) need_app "${1:-}"; [[ $1 == core ]] || ensure_data_dirs "$1"; dc "$1" up -d --wait --wait-timeout 300 ;;
     down) need_app "${1:-}"; dc "$1" down ;;
     remove) cmd_remove "$@" ;;
     logs) need_app "${1:-}"; dc "$1" logs "${@:2}" ;;

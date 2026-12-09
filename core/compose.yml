@@ -20,7 +20,6 @@ services:
       - "80:80"
     volumes:
       - ./core/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./core/certs:/etc/caddy/certs:ro
       - ./apps:/etc/caddy/apps:ro
       - caddy_data:/data
       - caddy_config:/config

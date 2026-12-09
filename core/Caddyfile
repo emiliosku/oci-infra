@@ -6,14 +6,19 @@
 	admin 127.0.0.1:2019
 	# Clients connecting by bare IP send no SNI; treat them as the legacy site.
 	default_sni {$PUBLIC_IP}
+	# The internal CA below lives in the caddy_data volume; don't try to add
+	# its root to the container's trust store.
+	skip_install_trust
 }
 
 import /etc/caddy/apps/*/site.caddy
 
-# Legacy: bare IP with the self-signed certificate pinned by old Android
-# builds. Remove an app's legacy.caddy once its clients use the subdomain.
+# Legacy: bare-IP path routes for clients that predate the subdomains. No app
+# build pins this certificate (old PokeBinder builds pinned a different one,
+# whose key is lost), so Caddy's internal CA issues it: nothing to keep or
+# back up. Remove an app's legacy.caddy once its clients use the subdomain.
 https://{$PUBLIC_IP} {
-	tls /etc/caddy/certs/pokebinder.crt /etc/caddy/certs/pokebinder.key
+	tls internal
 
 	import /etc/caddy/apps/*/legacy.caddy
 

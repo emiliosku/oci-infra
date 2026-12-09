@@ -5,7 +5,7 @@ secrets/*
 state/
 backups/
 data/
-core/certs/*.key
+core/certs/
 
 # Leftovers of the pre-2026-12 single-project layout, should any reappear
 .env
