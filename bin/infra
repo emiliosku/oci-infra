@@ -100,9 +100,9 @@ psql_su() { dc core exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 "$@"; }
 # Returns non-zero (never exits) so callers decide whether a failed reload is fatal.
 caddy_reload() {
   local out
-  out=$(dc core exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+  out=$(dc core exec -T caddy caddy validate --config /etc/caddy/core/Caddyfile --adapter caddyfile 2>&1) \
     || { echo "$out" | grep -v '"level":"info"' >&2; warn "Caddy config is invalid; not reloading"; return 1; }
-  out=$(dc core exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+  out=$(dc core exec -T caddy caddy reload --config /etc/caddy/core/Caddyfile --adapter caddyfile 2>&1) \
     || { echo "$out" >&2; warn "caddy reload failed"; return 1; }
   info "caddy reloaded"
 }
