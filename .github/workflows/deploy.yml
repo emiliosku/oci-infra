@@ -95,6 +95,7 @@ jobs:
           SSH_KEY: ${{ secrets.SSH_KEY }}
           APP: ${{ inputs.app }}
           IMAGES: ${{ inputs.images }}
+          REV: ${{ github.sha }}
         run: |
           set -euo pipefail
           [[ $APP =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::bad app name"; exit 1; }
@@ -106,7 +107,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           while read -r key; do [[ -n $key ]] && echo "$SSH_HOST $key"; done <<<"$HOST_KEYS" > ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
-            "$SSH_USER@$SSH_HOST" "deploy $APP $IMAGES"
+            "$SSH_USER@$SSH_HOST" "deploy $APP $IMAGES rev=$REV"
 
       - name: Show host status
         if: always() && steps.newer.outputs.skip != 'true'

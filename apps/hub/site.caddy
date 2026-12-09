@@ -1,0 +1,34 @@
+hub.{$BASE_DOMAIN} {
+	# Never trust identity headers from the client; only forward_auth sets them.
+	request_header -X-Auth-Request-User
+	request_header -X-Auth-Request-Email
+
+	# GitHub login flow (sign_in, callback, sign_out).
+	handle /oauth2/* {
+		reverse_proxy hub-auth:4180 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Uri {uri}
+		}
+	}
+
+	# CI uploads authenticate with GitHub OIDC tokens, checked by the hub itself.
+	handle /api/ci/* {
+		reverse_proxy hub:3000
+	}
+
+	handle /healthz {
+		reverse_proxy hub:3000
+	}
+
+	handle {
+		forward_auth hub-auth:4180 {
+			uri /oauth2/auth
+			copy_headers X-Auth-Request-User X-Auth-Request-Email
+			@unauthorized status 401
+			handle_response @unauthorized {
+				redir * /oauth2/sign_in?rd={scheme}://{host}{uri} 302
+			}
+		}
+		reverse_proxy hub:3000
+	}
+}
