@@ -70,16 +70,22 @@ jobs:
         run: |
           set -euo pipefail
           # An older commit whose build finished late must not overwrite a newer
-          # deploy. Newer runs that are still going or succeeded win; failed or
-          # cancelled ones don't count.
+          # deploy. Skip only if a newer run on this branch already deployed
+          # successfully. A newer run that is still building doesn't count: it
+          # may fail, and if it succeeds it deploys after us (same concurrency
+          # group). The caller's job must be named/id'd "deploy".
           wf=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
-          newer=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=$BRANCH&event=push&per_page=20" \
-            --jq "[.workflow_runs[] | select(.run_number > $RUN_NUMBER)
-                   | select(.status != \"completed\" or .conclusion == \"success\")] | length")
-          if (( newer > 0 )); then
-            echo "::notice::Skipping deploy: $newer newer run(s) on $BRANCH will deploy a newer build."
-            echo "skip=true" >>"$GITHUB_OUTPUT"
-          fi
+          newer_ids=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=$BRANCH&event=push&per_page=20" \
+            --jq ".workflow_runs[] | select(.run_number > $RUN_NUMBER) | .id")
+          for id in $newer_ids; do
+            ok=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name | startswith("deploy")) | select(.conclusion == "success")] | length')
+            if (( ok > 0 )); then
+              echo "::notice::Skipping deploy: newer run $id on $BRANCH already deployed."
+              echo "skip=true" >>"$GITHUB_OUTPUT"
+              break
+            fi
+          done
 
       - name: Deploy by digest over the restricted SSH key
         if: steps.newer.outputs.skip != 'true'

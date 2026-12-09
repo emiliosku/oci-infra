@@ -156,7 +156,9 @@ SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', :'db') \gexec
 SELECT format('DROP ROLE IF EXISTS %I', :'role') \gexec
 SQL
       info "dropped database + role $DB" ;;
-    psql) dc core exec postgres psql -U postgres -d "$DB" ;;
+    psql)  # interactive, or piped: gunzip -c dump.sql.gz | infra db psql <app>
+      if [[ -t 0 ]]; then dc core exec postgres psql -U postgres -d "$DB"
+      else dc core exec -T postgres psql -U postgres -d "$DB"; fi ;;
     *) die "usage: infra db create|drop|psql <app>" ;;
   esac
 }
