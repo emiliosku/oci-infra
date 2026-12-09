@@ -1,0 +1,112 @@
+name: Publish to the build hub
+
+# Uploads a build's APK and/or reports to https://hub.<BASE_DOMAIN>.
+# The hub decides the channel from the run's OIDC token, not from inputs:
+#   push to the app's branch -> main, push of a vX.Y.Z tag -> release,
+#   pull_request -> that PR. Other runs are refused.
+#
+# Caller (a job in the app's workflow):
+#   hub:
+#     needs: [android, test]
+#     permissions: { contents: read, id-token: write, actions: read }
+#     uses: emiliosku/oci-infra/.github/workflows/hub-publish.yml@main
+#     with:
+#       apk-artifact: pokebinder-release-apk
+#       reports-artifacts: "pokedex-test-report pokedex-coverage-html"
+#       version-name: ${{ needs.android.outputs.version-name }}
+#       version-code: ${{ needs.android.outputs.version-code }}
+
+on:
+  workflow_call:
+    inputs:
+      apk-artifact:
+        description: Name of an artifact of this run holding exactly one .apk
+        type: string
+        default: ""
+      reports-artifacts:
+        description: Space-separated artifact names; each becomes a reports/ folder
+        type: string
+        default: ""
+      version-name:
+        type: string
+        default: ""
+      version-code:
+        type: string
+        default: ""
+      branch:
+        description: Branch a release tag must be on (default the repository's default branch)
+        type: string
+        default: ""
+
+env:
+  HUB_URL: https://hub.143-47-38-215.sslip.io
+
+jobs:
+  publish:
+    name: Publish to hub
+    # A closed PR's builds were just deleted by hub-pr-closed.yml; don't re-add them.
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    steps:
+      - name: Check out (tags only, to verify the tag is on the main branch)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Refuse tags that are not on the main branch
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$BRANCH" \
+            || { echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on $BRANCH; releases must be tagged on $BRANCH"; exit 1; }
+
+      - name: Download artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_ARTIFACT: ${{ inputs.apk-artifact }}
+          REPORTS: ${{ inputs.reports-artifacts }}
+        run: |
+          set -euo pipefail
+          if [[ -n $APK_ARTIFACT ]]; then
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$APK_ARTIFACT" -D hub-apk
+          fi
+          for name in $REPORTS; do
+            [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || { echo "::error::bad artifact name '$name'"; exit 1; }
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$name" -D "hub-reports/$name"
+          done
+
+      - name: Upload to the hub
+        env:
+          APK_ARTIFACT: ${{ inputs.apk-artifact }}
+          VERSION_NAME: ${{ inputs.version-name }}
+          VERSION_CODE: ${{ inputs.version-code }}
+        run: |
+          set -euo pipefail
+          args=()
+          # Fields first: the hub names the APK file after versionName.
+          [[ -n $VERSION_NAME ]] && args+=(--form-string "versionName=$VERSION_NAME")
+          [[ -n $VERSION_CODE ]] && args+=(--form-string "versionCode=$VERSION_CODE")
+          if [[ -n $APK_ARTIFACT ]]; then
+            mapfile -t apks < <(find hub-apk -type f -name '*.apk')
+            (( ${#apks[@]} == 1 )) || { echo "::error::expected one .apk in $APK_ARTIFACT, found ${#apks[@]}"; exit 1; }
+            args+=(-F "apk=@${apks[0]};type=application/vnd.android.package-archive")
+          fi
+          if [[ -d hub-reports ]]; then
+            tar -czf reports.tar.gz -C hub-reports .
+            args+=(-F "reports=@reports.tar.gz;type=application/gzip")
+          fi
+          (( ${#args[@]} )) || { echo "::error::nothing to publish (set apk-artifact and/or reports-artifacts)"; exit 1; }
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$HUB_URL" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -sS --fail-with-body --retry 2 --max-time 600 -H "Authorization: Bearer $token" \
+            "${args[@]}" "$HUB_URL/api/ci/builds"
+          echo
+          echo "Published: $HUB_URL" >> "$GITHUB_STEP_SUMMARY"

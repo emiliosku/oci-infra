@@ -35,9 +35,10 @@ Apps
   status                      every project, container health and public URL check
   new <app> --image <repo> --port <n> [--db] [--host <sub>] [--health <path>]
                               scaffold apps/<app>, create its DB + secrets, deploy it
-  deploy <app> [svc=sha256:<digest> ...]
+  deploy <app> [svc=sha256:<digest> ...] [rev=<git sha>]
                               pin images by digest (unlisted services: pull :latest),
-                              start, wait for healthy; roll back automatically on failure
+                              start, wait for healthy; roll back automatically on failure.
+                              rev= records the deployed commit (shown by the hub)
   rollback <app>              return to the previously deployed digests
   up <app|core>               start a project with its current pins (no pull)
   down <app|core>             stop a project, keep its data
@@ -71,9 +72,10 @@ need_app() {
 }
 list_apps() { local d; for d in "$APPS"/*/app.conf; do [[ -e $d ]] && basename "$(dirname "$d")"; done; }
 
-# Loads app.conf into HOST DB DATA_DIRS HEALTH_PATH HEALTH_OK IMAGES.
+# Loads app.conf into HOST DB DATA_DIRS CACHE_DIRS DATA_OWNER HEALTH_PATH HEALTH_OK IMAGES.
+# (TITLE, REPO, BRANCH, APK and LINKS are read by the hub only.)
 load_app() {
-  HOST='' DB='' DATA_DIRS='' DATA_OWNER='' HEALTH_PATH='/' HEALTH_OK='200' IMAGES=''
+  HOST='' DB='' DATA_DIRS='' CACHE_DIRS='' DATA_OWNER='' HEALTH_PATH='/' HEALTH_OK='200' IMAGES=''
   # shellcheck disable=SC1090
   source "$APPS/$1/app.conf"
 }
@@ -164,12 +166,13 @@ SQL
 }
 
 # ---------------------------------------------------------------- backups
-# Create missing DATA_DIRS (data/ is gitignored), owned by the container user
-# from DATA_OWNER (uid:gid). Docker would otherwise create them root-owned.
+# Create missing DATA_DIRS and CACHE_DIRS (data/ is gitignored), owned by the
+# container user from DATA_OWNER (uid:gid). Docker would otherwise create them
+# root-owned. CACHE_DIRS are like DATA_DIRS but left out of backups.
 ensure_data_dirs() {
   local app=$1 d
   load_app "$app"
-  for d in $DATA_DIRS; do
+  for d in $DATA_DIRS $CACHE_DIRS; do
     [[ -d $DATA/$app/$d ]] && continue
     mkdir -p "$DATA/$app"
     docker run --rm -v "$DATA/$app:/d" busybox sh -c "mkdir -p '/d/$d' && chown '${DATA_OWNER:-0:0}' '/d/$d'"
@@ -286,18 +289,24 @@ pull() {
   warn "registry pull failed; using local copy of $1"
 }
 
+# Image pins of a lock file, without its `# rev=` / `# deployed=` comment lines.
+pins() { grep -v '^#' "$1" || true; }
+
 # Resolve the digest-pinned reference of a pulled image.
 pinned_ref() { grep -m1 "^${2}@" <<<"$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1")"; }
 
 cmd_deploy() {
   local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "use: infra up core"
   shift; load_app "$app"; take_lock
-  local -A want=(); local arg svc
+  local -A want=(); local arg svc rev='' npins=0
   for arg in "$@"; do
-    [[ $arg =~ ^([a-z0-9-]+)=(sha256:[0-9a-f]{64})$ ]] || die "bad image arg '$arg' (want svc=sha256:<64 hex>)"
+    if [[ $arg =~ ^rev=([0-9a-f]{40})$ ]]; then rev=${BASH_REMATCH[1]}; continue; fi
+    [[ $arg =~ ^([a-z0-9-]+)=(sha256:[0-9a-f]{64})$ ]] || die "bad image arg '$arg' (want svc=sha256:<64 hex> or rev=<40 hex>)"
     svc=${BASH_REMATCH[1]}; image_repo "$svc" >/dev/null || die "$app has no service '$svc' in IMAGES"
-    want[$svc]=${BASH_REMATCH[2]}
+    want[$svc]=${BASH_REMATCH[2]}; npins=$((npins + 1))
   done
+  # rev= labels the pinned images; with no pins it would label whatever :latest is.
+  [[ -z $rev ]] || (( npins )) || die "rev= needs at least one svc=sha256:<digest>"
 
   mkdir -p "$STATE/history/$app"
   local lock="$STATE/$app.lock" new="$STATE/$app.lock.new" pair repo var ref
@@ -307,7 +316,7 @@ cmd_deploy() {
     if [[ -n ${want[$svc]:-} ]]; then
       ref="$repo@${want[$svc]}"
       pull "$ref"
-    elif (( $# )) && [[ -f $lock ]] && grep -q "^$var=" "$lock"; then
+    elif (( npins )) && [[ -f $lock ]] && grep -q "^$var=" "$lock"; then
       ref=$(sed -n "s/^$var=//p" "$lock")   # partial deploy: keep current pin
     else
       pull "$repo:latest"
@@ -317,11 +326,19 @@ cmd_deploy() {
     info "$svc -> ${ref#*@}"
   done
 
-  if [[ -f $lock ]] && cmp -s "$lock" "$new"; then
+  if [[ -f $lock ]] && cmp -s <(pins "$lock") "$new"; then
     rm "$new"; info "$app already runs these images; ensuring it is up"
+    # Same images built from a newer commit (re-run, config-only change): record it.
+    if [[ -n $rev ]] && ! grep -qx "# rev=$rev" "$lock"; then
+      { pins "$lock"; echo "# rev=$rev"; echo "# deployed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >"$lock.tmp"
+      mv "$lock.tmp" "$lock"
+    fi
+    ensure_data_dirs "$app"   # new DATA_DIRS / CACHE_DIRS in app.conf
     dc "$app" up -d --wait --wait-timeout 300
     return
   fi
+  # Shown by the hub; compose reads the lock as an env file and skips comments.
+  { [[ -n $rev ]] && echo "# rev=$rev"; echo "# deployed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >>"$new"
 
   PREDEPLOY_DIR=''
   ensure_data_dirs "$app"
@@ -347,7 +364,7 @@ rollback_to_previous() {
   [[ -n $prev ]] || { warn "no previous deploy of $app to roll back to"; return 1; }
   warn "rolling $app back to $(basename "$prev" .lock)"
   mv "$prev" "$STATE/$app.lock"
-  while read -r line; do pull "${line#*=}"; done <"$STATE/$app.lock"
+  while read -r line; do pull "${line#*=}"; done < <(pins "$STATE/$app.lock")
   dc "$app" up -d --remove-orphans --wait --wait-timeout 300
 }
 
@@ -454,7 +471,7 @@ cmd_prune() {
     [[ -f $f ]] || continue
     while IFS= read -r ref; do
       id=$(docker image inspect --format '{{.Id}}' "${ref#*=}" 2>/dev/null) && keep[$id]=1
-    done <"$f"
+    done < <(pins "$f")
   done
   local cutoff; cutoff=$(date -d '72 hours ago' +%s)
   while read -r id; do
@@ -483,7 +500,7 @@ cmd_cron() {
 
 # Forced command for the CI key in ~/.ssh/authorized_keys:
 #   command="/home/ubuntu/oci-infra/bin/infra ci-hook",restrict ssh-ed25519 AAAA... ci-deploy
-# Accepts only: deploy <app> <svc>=sha256:<digest>...  |  status
+# Accepts only: deploy <app> <svc>=sha256:<digest>... [rev=<git sha>]  |  status
 cmd_ci_hook() {
   local -a words
   read -r -a words <<<"${SSH_ORIGINAL_COMMAND:-}"
@@ -492,10 +509,13 @@ cmd_ci_hook() {
       local app=${words[1]:-}
       valid_name "$app" && [[ -f $APPS/$app/app.conf ]] || die "ci-hook: unknown app '$app'"
       (( ${#words[@]} >= 3 )) || die "ci-hook: deploy needs at least one svc=sha256:<digest>"
-      local w; for w in "${words[@]:2}"; do [[ $w =~ ^[a-z0-9-]+=sha256:[0-9a-f]{64}$ ]] || die "ci-hook: bad arg '$w'"; done
+      local w; for w in "${words[@]:2}"; do
+        [[ $w =~ ^[a-z0-9-]+=sha256:[0-9a-f]{64}$ || $w =~ ^rev=[0-9a-f]{40}$ ]] || die "ci-hook: bad arg '$w'"
+      done
+      [[ " ${words[*]:2} " == *=sha256:* ]] || die "ci-hook: deploy needs at least one svc=sha256:<digest>"
       cmd_deploy "${words[@]:1}" ;;
     status) cmd_status ;;
-    *) die "ci-hook: only 'deploy <app> <svc>=sha256:<digest>...' and 'status' are allowed" ;;
+    *) die "ci-hook: only 'deploy <app> <svc>=sha256:<digest>... [rev=<sha>]' and 'status' are allowed" ;;
   esac
 }
 

@@ -1,0 +1,68 @@
+name: hub
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+services:
+  hub:
+    image: ${IMAGE_HUB:-ghcr.io/emiliosku/hub:latest}
+    restart: unless-stopped
+    environment:
+      HUB_PUBLIC_URL: https://hub.${BASE_DOMAIN}
+      HUB_REPO_OWNER: emiliosku
+      HUB_ALLOWED_USER: ${HUB_ALLOWED_USER:?set HUB_ALLOWED_USER in secrets/hub.env}
+      HUB_DATA_DIR: /data
+      HUB_INFRA_DIR: /infra
+    volumes:
+      # The image runs as `node` (uid 1000), matching DATA_OWNER.
+      - ./data/hub/releases:/data/releases
+      - ./data/hub/builds:/data/builds
+      # Read-only view of this checkout for the directory (app.conf, deploy pins).
+      # secrets/ and data/ are deliberately not mounted.
+      - ./infra.conf:/infra/infra.conf:ro
+      - ./apps:/infra/apps:ro
+      - ./state:/infra/state:ro
+    networks: [edge]
+    mem_limit: 256m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # GitHub login. Caddy asks it (forward_auth /oauth2/auth) before every hub
+  # page; only the GitHub user in OAUTH2_PROXY_GITHUB_USERS gets through.
+  hub-auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    restart: unless-stopped
+    environment:
+      OAUTH2_PROXY_PROVIDER: github
+      OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID:?set in secrets/hub.env}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET:?set in secrets/hub.env}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?set in secrets/hub.env}
+      OAUTH2_PROXY_GITHUB_USERS: ${HUB_ALLOWED_USER}
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_REDIRECT_URL: https://hub.${BASE_DOMAIN}/oauth2/callback
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: static://202
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SET_XAUTHREQUEST: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_COOKIE_NAME: _hub_auth
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_COOKIE_EXPIRE: 720h
+      OAUTH2_PROXY_COOKIE_REFRESH: 1h
+    networks: [edge]
+    mem_limit: 64m
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "/bin/oauth2-proxy", "--version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  edge: { external: true }

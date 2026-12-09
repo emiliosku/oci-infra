@@ -18,6 +18,13 @@ every app hosted there. Read `README.md` first.
 - Service names must start with the app name (shared networks resolve by name).
 - Every service needs a healthcheck; `infra deploy` waits for it.
 - Images must be `linux/arm64`.
+- Data that must survive goes in `DATA_DIRS` (backed up); re-creatable data in `CACHE_DIRS`.
+- `app.conf` also feeds the build hub (`TITLE`, `REPO`, `BRANCH`, `APK`, `LINKS`); `REPO` decides
+  which repository may publish builds for the app.
+- Never check out, on the server, a commit or branch that lacks `core/` or `apps/` (e.g. a stale
+  local `main`): git deletes and recreates them, and Caddy's bind mounts keep pointing at the
+  deleted folders (reload fails; a restart would too). Use `git pull --ff-only` / `git switch`
+  to a branch that has them; if it happens, validate the config, then `docker restart core-caddy-1`.
 - Changing `secrets/caddy.env` or `infra.conf` needs `bin/infra up core` (recreates Caddy);
   changing any `*.caddy` file only needs `bin/infra reload`.
 - Changes made on the server (`infra new`, `infra remove`) must be committed

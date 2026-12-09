@@ -1,0 +1,33 @@
+name: Remove a closed PR's builds from the hub
+
+# Caller: a job that runs on `pull_request: types: [closed]`, merged or not.
+#   hub-cleanup:
+#     if: github.event_name == 'pull_request' && github.event.action == 'closed'
+#     permissions: { id-token: write }
+#     uses: emiliosku/oci-infra/.github/workflows/hub-pr-closed.yml@main
+
+on:
+  workflow_call:
+
+env:
+  HUB_URL: https://hub.143-47-38-215.sslip.io
+
+jobs:
+  cleanup:
+    name: Remove PR builds from hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Delete
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ $PR =~ ^[0-9]+$ ]] || { echo "::error::not a pull_request run"; exit 1; }
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$HUB_URL" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -sS --fail-with-body --retry 2 -X DELETE -H "Authorization: Bearer $token" "$HUB_URL/api/ci/prs/$PR"
+          echo
