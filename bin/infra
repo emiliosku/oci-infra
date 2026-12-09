@@ -442,7 +442,9 @@ cmd_status() {
   local app code
   printf '%-14s %-44s %s\n' PROJECT CONTAINERS URL
   for app in core $(list_apps); do
-    local ps; ps=$(dc "$app" ps -a --format '{{.Service}}:{{.State}}{{if .Health}}/{{.Health}}{{end}}' 2>/dev/null | tr '\n' ' ')
+    # `|| true`: an app whose compose file can't be read yet (e.g. secrets/<app>.env not written)
+    # must show as <not running>, not abort the report under `set -e -o pipefail`.
+    local ps; ps=$(dc "$app" ps -a --format '{{.Service}}:{{.State}}{{if .Health}}/{{.Health}}{{end}}' 2>/dev/null | tr '\n' ' ') || true
     if [[ $app == core ]]; then printf '%-14s %-44s\n' core "${ps:-<not running>}"; continue; fi
     load_app "$app"
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
