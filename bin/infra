@@ -125,7 +125,7 @@ cmd_db() {
   [[ -n $DB ]] || die "$app has no DB in apps/$app/app.conf"
   case $sub in
     create)
-      local pw exists; pw=$(secret_get "$app" DB_PASSWORD)
+      local pw exists; pw=$(secret_get "$app" DB_PASSWORD || true)
       exists=$(psql_su -tAq -v role="$DB" <<<"SELECT 1 FROM pg_roles WHERE rolname = :'role'")
       if [[ -z $pw ]]; then
         # Never invent a password for a role that already exists: the app
@@ -158,12 +158,15 @@ SQL
       info "dropped database + role $DB" ;;
     psql)  # interactive, or piped: gunzip -c dump.sql.gz | infra db psql <app>
       if [[ -t 0 ]]; then dc core exec postgres psql -U postgres -d "$DB"
-      else dc core exec -T postgres psql -U postgres -d "$DB"; fi ;;
+      else psql_su -d "$DB" --single-transaction; fi ;;   # stop on the first error, all or nothing
     *) die "usage: infra db create|drop|psql <app>" ;;
   esac
 }
 
 # ---------------------------------------------------------------- backups
+# Backup dirs are 0700: dumps hold user data and may be unencrypted.
+mkbackupdir() { mkdir -p "$1"; chmod 700 "$BACKUPS" "$1"; }
+
 backup_app() {  # backup_app <app> <dest-dir>
   local app=$1 dest=$2 d
   load_app "$app"
@@ -190,7 +193,7 @@ encrypt_and_sum() {
     recipient=$(age-keygen -y "$key") || die "secrets/backup-key.txt is not an age identity (create it with age-keygen)"
     for f in "$dest"/*.gz; do
       [[ -e $f ]] || continue
-      age -r "$recipient" -o "$f.age" "$f" || die "age failed on $f; refusing to keep a plaintext backup"
+      age -r "$recipient" -o "$f.age" "$f" || { rm -f "$f" "$f.age"; die "age failed on $f; removed it rather than keep a plaintext backup"; }
       rm "$f"
     done
   fi
@@ -213,7 +216,7 @@ cmd_backup() {
   local -a apps=("$@") ; local full=false
   (( ${#apps[@]} )) || { mapfile -t apps < <(list_apps); full=true; }
   local dest; dest="$BACKUPS/$(date -u +%Y%m%d_%H%M%S)"
-  mkdir -p "$dest"
+  mkbackupdir "$dest"
   info "backup -> $dest"
   local a; for a in "${apps[@]}"; do need_app "$a"; backup_app "$a" "$dest"; done
   $full && dc core exec -T postgres pg_dumpall -U postgres --globals-only | gzip >"$dest/globals.sql.gz"
@@ -226,7 +229,7 @@ predeploy_backup() {  # keeps the last 5 per app in backups/predeploy/<app>/
   local app=$1; load_app "$app"
   [[ -n $DB || -n $DATA_DIRS ]] || return 0
   local dest; dest="$BACKUPS/predeploy/$app/$(date -u +%Y%m%d_%H%M%S)"
-  mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
+  mkbackupdir "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
   if [[ -d $dest ]]; then PREDEPLOY_DIR=$dest; fi
   # shellcheck disable=SC2012
   ls -1d "$BACKUPS/predeploy/$app"/* | sort -r | tail -n +6 | xargs -r rm -rf
@@ -356,6 +359,7 @@ cmd_new() {
   [[ -n $image && $port =~ ^[0-9]+$ ]] || die "--image and --port are required"
   image=${image%:latest}
   valid_name "$host" || die "invalid --host"
+  [[ $health =~ ^/[A-Za-z0-9._~/?=-]*$ ]] || die "--health must be a path like /health (letters, digits, ._~/?=-)"
   local h; for h in $(list_apps); do load_app "$h"; [[ $HOST != "$host" ]] || die "host $host is used by $h"; done
 
   take_lock
@@ -381,15 +385,20 @@ cmd_new() {
 
 cmd_remove() {
   local app=${1:-}; need_app "$app"; [[ $app != core ]] || die "refusing to remove core"
-  load_app "$app"; take_lock
+  load_app "$app"
   if [[ ${2:-} != --yes ]]; then
-    read -r -p "Remove $app (containers, volumes, DB ${DB:-none}, data/$app)? A backup is taken first. Type the app name: " c
+    read -r -p "Remove $app (containers, DB ${DB:-none}, data/$app)? A backup is taken first. Type the app name: " c
     [[ $c == "$app" ]] || die aborted
   fi
+  take_lock   # after the prompt, so a pending confirmation doesn't block deploys
+  [[ -d $APPS/$app ]] || die "apps/$app is gone (removed meanwhile?)"
   local dest; dest="$BACKUPS/removed-$app-$(date -u +%Y%m%d_%H%M%S)"
-  mkdir -p "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
+  mkbackupdir "$dest"; backup_app "$app" "$dest"; encrypt_and_sum "$dest"
   [[ -d $dest ]] && info "final backup in $dest"
-  dc "$app" down -v --remove-orphans
+  # No -v: named volumes are not in the backup (only the DB and DATA_DIRS are).
+  dc "$app" down --remove-orphans
+  local vols; vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$app" | tr '\n' ' ')
+  [[ -z $vols ]] || warn "kept volumes not covered by the backup: $vols(docker volume rm them once you're sure)"
   [[ -n $DB ]] && cmd_db drop "$app" --yes
   [[ -d $DATA/$app ]] && docker run --rm -v "$DATA:/d" busybox rm -rf "/d/$app"
   rm -rf "${APPS:?}/$app" "$SECRETS/$app.env" "$STATE/$app.lock" "$STATE/history/$app" "$BACKUPS/predeploy/$app"
@@ -418,6 +427,7 @@ cmd_status() {
 # current pins and its previous deploy (so `infra rollback` works offline).
 cmd_prune() {
   local dry=false; [[ ${1:-} == --dry-run ]] && dry=true
+  take_lock   # a deploy may have pulled images it hasn't pinned yet
   local -A keep=(); local f id ref app prev created n=0
   while read -r id; do [[ -n $id ]] && keep[$id]=1; done \
     < <(docker ps -aq | xargs -r docker inspect --format '{{.Image}}')
