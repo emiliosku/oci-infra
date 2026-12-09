@@ -41,16 +41,18 @@ bin/infra                  the CLI — run `bin/infra help`
 core/compose.yml           Caddy + PostgreSQL; creates the `edge` and `db` networks
 core/Caddyfile             imports apps/*/site.caddy and apps/*/legacy.caddy (the
                            bare-IP site gets its cert from Caddy's internal CA)
-apps/<app>/app.conf        HOST, DB, DATA_DIRS (+ DATA_OWNER uid:gid), HEALTH_PATH, IMAGES
+apps/<app>/app.conf        HOST, DB, DATA_DIRS / CACHE_DIRS (+ DATA_OWNER uid:gid), HEALTH_PATH,
+                           IMAGES; hub directory keys TITLE, REPO, BRANCH, APK, LINKS
 apps/<app>/compose.yml     the app's services; images come from ${IMAGE_<SERVICE>}
 apps/<app>/site.caddy      <host>.{$BASE_DOMAIN} { ... }
 apps/<app>/legacy.caddy    optional path routes on the bare IP for old clients
 apps/<app>/secrets.env.example
 templates/app/             scaffold used by `infra new`
 .github/workflows/deploy.yml   reusable deploy job called by every app repo
+.github/workflows/hub-publish.yml, hub-pr-closed.yml   publish builds to / clean up the hub
 
 secrets/<app>.env  secrets/core.env  secrets/caddy.env  secrets/backup-key.txt   (gitignored)
-state/<app>.lock   state/history/<app>/*.lock                                    (pinned digests)
+state/<app>.lock   state/history/<app>/*.lock               (pinned digests, + # rev= / # deployed=)
 backups/           data/<app>/                                                   (gitignored)
 ```
 
@@ -128,7 +130,9 @@ The `ci-deploy` key in `~/.ssh/authorized_keys` is restricted to the CLI:
 command="/home/ubuntu/oci-infra/bin/infra ci-hook",restrict ssh-ed25519 AAAA... ci-deploy@oci-infra
 ```
 
-so CI can only run `deploy <app> <service>=sha256:<digest>...` and `status`.
+so CI can only run `deploy <app> <service>=sha256:<digest>... [rev=<git sha>]` and
+`status`. The workflow passes the commit as `rev=`; it is stored as a comment in
+`state/<app>.lock` and shown by the hub.
 Services not listed in a deploy keep their current pin. Deploys, rollbacks,
 `new` and `remove` are serialized with a host-wide lock (CI and shell alike).
 Each deploy takes a pre-deploy backup (last 5 per app in `backups/predeploy/`)
@@ -139,13 +143,57 @@ failing, the old image runs against the migrated schema: keep migrations
 backward-compatible (expand, then contract), or restore the pre-deploy dump
 that the failed deploy prints.
 
+## Build hub
+
+`apps/hub` ([emiliosku/hub](https://github.com/emiliosku/hub)) runs at
+`https://hub.<BASE_DOMAIN>`. It is behind a GitHub login: the `hub-auth`
+oauth2-proxy container, asked by Caddy's `forward_auth`. It offers:
+- **Downloads:** APKs, which install straight from a phone.
+- **Reports:** each build's test and coverage reports.
+- **Directory:** every app with its health, deployed commit and links. The
+  directory is built from `app.conf`:
+  - `TITLE` (display name);
+  - `REPO` (owner/name; also the only repo allowed to publish for this app);
+  - `BRANCH` (the "main" channel, default `main`);
+  - `APK=yes` (show install rows);
+  - `LINKS="Label=/path ..."`.
+
+App repos publish through the reusable workflows. The channel is derived by
+the hub from the run's GitHub OIDC token, so no secret is involved:
+
+```yaml
+hub:          # after the jobs that upload the artifacts
+  needs: [android, test]
+  if: github.event.action != 'closed'
+  permissions: { contents: read, id-token: write, actions: read }
+  uses: emiliosku/oci-infra/.github/workflows/hub-publish.yml@main
+  with:
+    apk-artifact: pokebinder-release-apk
+    reports-artifacts: pokedex-test-report pokedex-coverage-html
+    version-name: ${{ needs.android.outputs.version-name }}
+hub-cleanup:  # the workflow must also trigger on pull_request: types: [closed]
+  if: github.event_name == 'pull_request' && github.event.action == 'closed'
+  permissions: { id-token: write }
+  uses: emiliosku/oci-infra/.github/workflows/hub-pr-closed.yml@main
+```
+
+| Run | Channel | Kept until |
+|---|---|---|
+| push of a `vX.Y.Z` tag on the main branch | release (`data/hub/releases/`, backed up) | forever |
+| push to `BRANCH` | main (`data/hub/builds/`, not backed up) | the app's next release |
+| `pull_request` | PR n (`data/hub/builds/`) | the PR closes |
+
+Setup is a GitHub OAuth App (callback `https://hub.<BASE_DOMAIN>/oauth2/callback`)
+and `secrets/hub.env`, filled in from `apps/hub/secrets.env.example`.
+
 ## Backups
 
 - `bin/infra cron` installs the nightly backup (03:00) and a weekly image prune
   (`infra prune [--dry-run]`), which keeps each app's current and previous pins
   so rollback works without the registry.
 - Each run writes `backups/<UTC timestamp>/` with `<app>.sql.gz`,
-  `<app>-data.tar.gz` (for `DATA_DIRS`), `globals.sql.gz` (roles) and checksums.
+  `<app>-data.tar.gz` (for `DATA_DIRS`; `CACHE_DIRS` are skipped), `globals.sql.gz`
+  (roles) and checksums.
 - Retention: 14 daily, 8 weekly and 6 monthly (`infra.conf`).
 - If `secrets/backup-key.txt` exists (an [age](https://age-encryption.org)
   identity from `age-keygen -o secrets/backup-key.txt`), dumps are encrypted to
