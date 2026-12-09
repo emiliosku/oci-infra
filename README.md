@@ -29,7 +29,9 @@ removing one app never restarts another. Everything is driven by `bin/infra`.
 
 [sslip.io](https://sslip.io) resolves `<anything>.143-47-38-215.sslip.io` to the
 server IP, so no DNS setup is needed. To move to a real domain, point a wildcard
-record at the IP and change `BASE_DOMAIN` in `infra.conf`.
+record at the IP and change `BASE_DOMAIN` in `infra.conf`. Caddy reads
+`infra.conf` (and `secrets/caddy.env`) only when its container is created, so
+apply changes with `bin/infra up core`; `bin/infra reload` is not enough.
 
 ## Layout
 
@@ -37,9 +39,9 @@ record at the IP and change `BASE_DOMAIN` in `infra.conf`.
 infra.conf                 host settings (BASE_DOMAIN, registry, backup retention)
 bin/infra                  the CLI — run `bin/infra help`
 core/compose.yml           Caddy + PostgreSQL; creates the `edge` and `db` networks
-core/Caddyfile             imports apps/*/site.caddy and apps/*/legacy.caddy
-core/certs/                self-signed cert for the legacy IP site (key is gitignored)
-apps/<app>/app.conf        HOST, DB, DATA_DIRS, HEALTH_PATH, IMAGES (service=repository)
+core/Caddyfile             imports apps/*/site.caddy and apps/*/legacy.caddy (the
+                           bare-IP site gets its cert from Caddy's internal CA)
+apps/<app>/app.conf        HOST, DB, DATA_DIRS (+ DATA_OWNER uid:gid), HEALTH_PATH, IMAGES
 apps/<app>/compose.yml     the app's services; images come from ${IMAGE_<SERVICE>}
 apps/<app>/site.caddy      <host>.{$BASE_DOMAIN} { ... }
 apps/<app>/legacy.caddy    optional path routes on the bare IP for old clients
@@ -117,8 +119,8 @@ deploy:
 ```
 
 The workflow pins the server's SSH host keys, times out after 30 minutes, and
-skips a deploy when a newer run on the same branch is in progress or already
-succeeded, so an older build that finishes late can't overwrite a newer one.
+skips a deploy when a newer run on the same branch has already deployed
+successfully, so an older build that finishes late can't overwrite a newer one.
 
 The `ci-deploy` key in `~/.ssh/authorized_keys` is restricted to the CLI:
 
@@ -156,7 +158,7 @@ that the failed deploy prints.
 - Only 22 and 443 are open in the OCI security list. Port 80 is closed, so
   Caddy gets certificates through TLS-ALPN on 443.
 - Apps never publish ports; PostgreSQL is only on the `db` network.
-- `secrets/`, `state/`, `backups/`, `data/` and the TLS key are never committed.
+- `secrets/`, `state/`, `backups/` and `data/` are never committed.
 
 ## History
 
@@ -174,10 +176,14 @@ held ports 80/443 and the same volumes, so it had to be stopped first.
    `.env`; each `secrets/<app>.env` gets its `DB_PASSWORD` (poke-battles: the old
    `POKE_BATTLES_DB_PASSWORD`); `secrets/caddy.env` gets
    `VALKYRIE_BASIC_AUTH_HASH`. Then move the old `.env` out of the repo root.
-3. `mv caddy/certs/pokebinder.key core/certs/` (gitignored, so `git pull`
-   doesn't move it). Valkyrie data moves to `data/valkyrie/{import,annotations}`.
+3. Valkyrie data moves to `data/valkyrie/{import,annotations}`.
 4. Stop the old stack, keeping volumes:
-   `docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=oci-infra)`
+   `docker rm -f $(docker ps -aq --filter label=com.docker.compose.project=oci-infra)`.
+   Before that, copy AhoyApp photos out of its container (it had no volume):
+   `docker cp oci-infra-ahoyapp-1:/app/uploads/. data/ahoyapp/uploads/` and
+   `sudo chown -R 100:101 data/ahoyapp/uploads` (the 2026-12-08 migration found
+   none there; the 4 referenced photos came from the systemd-era
+   `/var/lib/ahoyapp/uploads`).
 5. `bin/infra up core`, then `bin/infra deploy <app>` per app (pin the digests
    that were running), `bin/infra status`, `bin/infra cron`.
 

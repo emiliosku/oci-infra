@@ -5,6 +5,9 @@ services:
     image: ${IMAGE_POKEBINDER:-ghcr.io/emiliosku/pokebinder-backend:latest}
     restart: unless-stopped
     env_file: [secrets/pokebinder.env]
+    environment:
+      # One password for the app and `infra db create` (which sets the role's).
+      KB_DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in secrets/pokebinder.env}
     # Heap follows the container limit instead of the image's fixed -Xms/-Xmx.
     entrypoint: ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-jar", "app.jar"]
     networks: [edge, db]

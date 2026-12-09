@@ -13,12 +13,12 @@ every app hosted there. Read `README.md` first.
 
 ## Rules
 
-- Never commit `secrets/*`, `state/`, `backups/`, `data/` or `core/certs/*.key`.
+- Never commit `secrets/*`, `state/`, `backups/`, `data/` or `core/certs/` (old legacy-site key, no longer used).
 - Don't publish host ports from app containers; route through `site.caddy`.
 - Service names must start with the app name (shared networks resolve by name).
 - Every service needs a healthcheck; `infra deploy` waits for it.
 - Images must be `linux/arm64`.
-- Changing `secrets/caddy.env` needs `bin/infra up core` (recreates Caddy);
+- Changing `secrets/caddy.env` or `infra.conf` needs `bin/infra up core` (recreates Caddy);
   changing any `*.caddy` file only needs `bin/infra reload`.
 - Changes made on the server (`infra new`, `infra remove`) must be committed
   and pushed from the server checkout, so git stays the source of truth.
