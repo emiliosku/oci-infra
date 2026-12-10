@@ -180,7 +180,8 @@ hub-cleanup:  # the workflow must also trigger on pull_request: types: [closed]
 | Run | Channel | Kept until |
 |---|---|---|
 | push of a `vX.Y.Z` tag on the main branch | release (`data/hub/releases/`, backed up) | forever |
-| push to `BRANCH` | main (`data/hub/builds/`, not backed up) | the app's next release |
+| push of a `vX.Y.Z-rcN` tag on a `release/*` branch | release candidate (`data/hub/builds/`) | the release of `vX.Y.Z` |
+| push to `BRANCH` | main (`data/hub/builds/`, not backed up) | the app's next release; newest 20 kept |
 | `pull_request` | PR n (`data/hub/builds/`) | the PR closes |
 
 Setup is a GitHub OAuth App (callback `https://hub.<BASE_DOMAIN>/oauth2/callback`)
