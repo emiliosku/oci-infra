@@ -48,6 +48,8 @@ apps/<app>/site.caddy      <host>.{$BASE_DOMAIN} { ... }
 apps/<app>/legacy.caddy    optional path routes on the bare IP for old clients
 apps/<app>/secrets.env.example
 templates/app/             scaffold used by `infra new`
+ci/                        build runners for private repos: `ci` user, rootless Docker, caps
+                           (see ci/README.md)
 .github/workflows/deploy.yml   reusable deploy job called by every app repo
 .github/workflows/hub-publish.yml, hub-pr-closed.yml   publish builds to / clean up the hub
 
