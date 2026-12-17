@@ -39,6 +39,16 @@ on:
         description: Branch a release tag must be on (default the repository's default branch)
         type: string
         default: ""
+      runner:
+        description: Runner label; "oci" for the host's own runners (private repos only)
+        type: string
+        default: ubuntu-latest
+      from-disk:
+        description: >-
+          Read apk-artifact and reports-artifacts as folders under $CI_HANDOFF_DIR/<run id>
+          (written by earlier jobs on the same host) instead of downloading artifacts
+        type: boolean
+        default: false
 
 env:
   HUB_URL: https://hub.143-47-38-215.sslip.io
@@ -48,7 +58,7 @@ jobs:
     name: Publish to hub
     # A closed PR's builds were just deleted by hub-pr-closed.yml; don't re-add them.
     if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -75,20 +85,28 @@ jobs:
               || { echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on $BRANCH; releases must be tagged on $BRANCH"; exit 1; }
           fi
 
-      - name: Download artifacts
+      - name: Collect the files
         env:
           GH_TOKEN: ${{ github.token }}
           APK_ARTIFACT: ${{ inputs.apk-artifact }}
           REPORTS: ${{ inputs.reports-artifacts }}
+          FROM_DISK: ${{ inputs.from-disk }}
         run: |
           set -euo pipefail
-          if [[ -n $APK_ARTIFACT ]]; then
-            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$APK_ARTIFACT" -D hub-apk
-          fi
-          for name in $REPORTS; do
-            [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || { echo "::error::bad artifact name '$name'"; exit 1; }
-            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$name" -D "hub-reports/$name"
-          done
+          # A self-hosted workspace keeps files between runs.
+          rm -rf hub-apk hub-reports reports.tar.gz
+          fetch() {  # <name> <dest>
+            [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* ]] || { echo "::error::bad name '$1'"; exit 1; }
+            if [[ $FROM_DISK == true ]]; then
+              src="${CI_HANDOFF_DIR:?not an oci runner}/$GITHUB_RUN_ID/$1"
+              [[ -d $src ]] || { echo "::error::$src is missing"; exit 1; }
+              mkdir -p "$2" && cp -a "$src/." "$2/"
+            else
+              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$1" -D "$2"
+            fi
+          }
+          if [[ -n $APK_ARTIFACT ]]; then fetch "$APK_ARTIFACT" hub-apk; fi
+          for name in $REPORTS; do fetch "$name" "hub-reports/$name"; done
 
       - name: Upload to the hub
         env:

@@ -8,6 +8,11 @@ name: Remove a closed PR's builds from the hub
 
 on:
   workflow_call:
+    inputs:
+      runner:
+        description: Runner label; "oci" for the host's own runners (private repos only)
+        type: string
+        default: ubuntu-latest
 
 env:
   HUB_URL: https://hub.143-47-38-215.sslip.io
@@ -15,7 +20,7 @@ env:
 jobs:
   cleanup:
     name: Remove PR builds from hub
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     permissions:
       id-token: write

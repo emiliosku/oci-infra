@@ -9,7 +9,7 @@ export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 sock=$XDG_RUNTIME_DIR/docker.sock
 
-mkdir -p ~/.config/docker ~/.config/systemd/user
+mkdir -p ~/.config/docker ~/.config/systemd/user ~/handoff
 cat > ~/.config/docker/daemon.json <<'JSON'
 {
   "log-driver": "json-file",
@@ -29,23 +29,25 @@ if ! grep -q 'DOCKER_HOST=' ~/.profile 2>/dev/null; then
   printf '\nexport XDG_RUNTIME_DIR=/run/user/%s\nexport DOCKER_HOST=unix://%s\n' "$(id -u)" "$sock" >> ~/.profile
 fi
 
-# Weekly: drop images, build cache and stopped containers unused for a week.
+# Daily: drop handoff folders (files jobs pass to each other) older than 3 days, and images,
+# build cache and stopped containers unused for a week.
 cat > ~/.config/systemd/user/ci-cleanup.service <<UNIT
 [Unit]
-Description=Prune the ci user's Docker images and build cache
+Description=Prune the ci user's handoff folders, Docker images and build cache
 
 [Service]
 Type=oneshot
 Environment=DOCKER_HOST=unix://$sock
 ExecStart=/usr/bin/docker system prune --all --force --filter until=168h
 ExecStart=/usr/bin/docker builder prune --all --force --filter until=168h
+ExecStart=/usr/bin/find %h/handoff -mindepth 1 -maxdepth 1 -mtime +3 -exec rm -rf {} +
 UNIT
 cat > ~/.config/systemd/user/ci-cleanup.timer <<'UNIT'
 [Unit]
-Description=Weekly cleanup of the ci user's Docker data
+Description=Daily cleanup of the ci user's handoff folders and Docker data
 
 [Timer]
-OnCalendar=Sun 04:30
+OnCalendar=*-*-* 04:30
 Persistent=true
 
 [Install]
