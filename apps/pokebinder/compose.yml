@@ -8,9 +8,6 @@ services:
     environment:
       # One password for the app and `infra db create` (which sets the role's).
       KB_DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in secrets/pokebinder.env}
-      # Catalog languages the import fetches from TCGdex, each with its own snapshot for the app
-      # (the backend's default is English only).
-      KB_CATALOG_LANGUAGES: en,es,fr,de,it,pt,ja
     # Heap follows the container limit instead of the image's fixed -Xms/-Xmx.
     entrypoint: ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-jar", "app.jar"]
     networks: [edge, db]
