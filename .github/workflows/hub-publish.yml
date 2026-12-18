@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           # A self-hosted workspace keeps files between runs.
-          rm -rf hub-apk hub-reports reports.tar.gz
+          rm -rf hub-apk hub-reports reports.tar.gz hub-response.json
           fetch() {  # <name> <dest>
             [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 != *..* ]] || { echo "::error::bad name '$1'"; exit 1; }
             if [[ $FROM_DISK == true ]]; then
@@ -132,7 +132,12 @@ jobs:
           token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$HUB_URL" | jq -r .value)
           echo "::add-mask::$token"
-          curl -sS --fail-with-body --retry 2 --max-time 600 -H "Authorization: Bearer $token" \
-            "${args[@]}" "$HUB_URL/api/ci/builds"
-          echo
-          echo "Published: $HUB_URL" >> "$GITHUB_STEP_SUMMARY"
+          # 410: the PR closed while this run was building (its builds are already gone); not an error.
+          status=$(curl -sS --retry 2 --max-time 600 -o hub-response.json -w '%{http_code}' \
+            -H "Authorization: Bearer $token" "${args[@]}" "$HUB_URL/api/ci/builds")
+          cat hub-response.json; echo
+          case $status in
+            2??) echo "Published: $HUB_URL" >> "$GITHUB_STEP_SUMMARY" ;;
+            410) echo "::notice::not published: $(jq -r '.error // empty' hub-response.json)" ;;
+            *) echo "::error::the hub answered HTTP $status"; exit 1 ;;
+          esac
